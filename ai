@@ -91,9 +91,9 @@ ${BOLD}GOOGLE ANTIGRAVITY (AGY) OAUTH:${NC}
 ${BOLD}CODEX (API KEY / CHATGPT OAUTH 混合模式):${NC}
   Codex 支持 API Key 网关与 ChatGPT OAuth 账号登录的混合与多账号并发模式：
   1. API 模式 (如 codexa, codexb): 配置 OPENAI_BASE_URL 与 secrets/<alias>.sh 中的 API Key
-  2. ChatGPT OAuth 模式 (如 codexh):
-     ai codexh login              # 浏览器完成 ChatGPT OAuth 登录
-     ai codexh login --device-auth# 终端设备码登录 (适合无桌面/远程 SSH 环境)
+  2. ChatGPT OAuth 模式 (如 codexg, codexh):
+     ai codexh login              # 终端设备码登录 (默认 --device-auth，适合远程 SSH 环境)
+     ai codexh login --browser    # 浏览器回调登录
      ai codexh                    # 启动 ChatGPT OAuth 授权会话
   3. 各账号凭据独立存储 (~/.local/share/ai/codex/auth/<alias>/)，多终端并发运行永不串号
   4. 支持统一工作空间模式 (AI_HOME_PROFILE):
@@ -215,12 +215,12 @@ update_repo() {
 
     if [ "$1" = "--all" ] || [ "$1" = "--cli" ]; then
         info "Updating globally installed AI CLI packages..."
-        if command -v pnpm >/dev/null 2>&1; then
-            pnpm add -g @openai/codex@latest @anthropic-ai/claude-code@latest 2>/dev/null || true
-        elif command -v npm >/dev/null 2>&1; then
-            npm install -g @openai/codex@latest @anthropic-ai/claude-code@latest 2>/dev/null || true
+        if install_global_cli_packages @openai/codex@latest @anthropic-ai/claude-code@latest; then
+            success "AI CLI packages updated to latest versions."
+        else
+            warn "Some AI CLI packages failed to update. Please check the output above."
+            return 1
         fi
-        success "AI CLI packages updated to latest versions."
     fi
 }
 

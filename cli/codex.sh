@@ -177,7 +177,7 @@ case "$1" in
             elif [ -n "$auth_to_check" ]; then
                 echo "ChatGPT Account: (authenticated)"
             else
-                echo "ChatGPT Account: (not logged in. Run 'ai $TARGET_ALIAS login' or 'ai $TARGET_ALIAS login --device-auth')"
+                echo "ChatGPT Account: (not logged in. Run 'ai $TARGET_ALIAS login' for device-auth, or 'ai $TARGET_ALIAS login --browser')"
             fi
         else
             echo "API Key:         ${OPENAI_API_KEY:+configured (*****)}"
@@ -255,12 +255,25 @@ case "$1" in
     update|upgrade)
         shift
         echo "[INFO] Updating OpenAI Codex CLI to latest version..."
-        if command -v pnpm >/dev/null 2>&1; then
-            pnpm add -g @openai/codex@latest
+        if declare -F install_global_cli_packages >/dev/null 2>&1; then
+            install_global_cli_packages @openai/codex@latest
+            UPDATE_STATUS=$?
+        elif command -v pnpm >/dev/null 2>&1; then
+            HOME="${AI_ORIGINAL_HOME:-$HOME}" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm add -g @openai/codex@latest </dev/null
+            UPDATE_STATUS=$?
         elif command -v npm >/dev/null 2>&1; then
-            npm install -g @openai/codex@latest
+            HOME="${AI_ORIGINAL_HOME:-$HOME}" npm install -g @openai/codex@latest </dev/null
+            UPDATE_STATUS=$?
         elif command -v bun >/dev/null 2>&1; then
-            bun install -g @openai/codex@latest
+            HOME="${AI_ORIGINAL_HOME:-$HOME}" bun install -g @openai/codex@latest </dev/null
+            UPDATE_STATUS=$?
+        else
+            echo "[ERROR] Neither pnpm, npm, nor bun was found in PATH." >&2
+            UPDATE_STATUS=1
+        fi
+        if [ "$UPDATE_STATUS" -ne 0 ]; then
+            echo "[ERROR] Failed to update OpenAI Codex CLI." >&2
+            exit $UPDATE_STATUS
         fi
         NEW_VER=$(codex --version 2>/dev/null || echo "unknown")
         echo "[SUCCESS] OpenAI Codex updated to: $NEW_VER"
@@ -287,8 +300,30 @@ except Exception:
         echo "[INFO] Starting login flow for Codex alias '$TARGET_ALIAS'..."
         # If user is logging in with ChatGPT, clear previous apikey or tokens to avoid stale state
         rm -f "$RUNTIME_AUTH" "$STORED_AUTH" "$STORED_EMAIL_FILE"
+
+        # Default to --device-auth unless user explicitly asks for browser flow or passes another auth mode/subcommand
+        use_device_auth=true
+        login_args=()
+        for arg in "$@"; do
+            case "$arg" in
+                --browser|--web)
+                    use_device_auth=false
+                    ;;
+                --device-auth|--with-api-key|--with-access-token|-h|--help|status|help)
+                    use_device_auth=false
+                    login_args+=("$arg")
+                    ;;
+                *)
+                    login_args+=("$arg")
+                    ;;
+            esac
+        done
+        if [ "$use_device_auth" = true ] && [ "${CODEX_LOGIN_BROWSER:-false}" != "true" ]; then
+            login_args+=(--device-auth)
+        fi
+
         # Temporarily isolate OPENAI_BASE_URL and OPENAI_API_KEY so login connects to official OpenAI
-        OPENAI_BASE_URL="" OPENAI_API_KEY="" CODEX_HOME="$CODEX_HOME" codex login "$@"
+        OPENAI_BASE_URL="" OPENAI_API_KEY="" CODEX_HOME="$CODEX_HOME" codex login "${login_args[@]}"
         LOGIN_STATUS=$?
         if [ -s "$RUNTIME_AUTH" ]; then
             cp -f "$RUNTIME_AUTH" "$STORED_AUTH" 2>/dev/null || true

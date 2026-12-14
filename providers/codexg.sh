@@ -1,9 +1,12 @@
-# Provider configuration for codexg alias (Grok via OpenAI-compatible gateway)
+# Provider configuration for codexg alias (ChatGPT OAuth)
 export AI_PROVIDER_NAME="codexg"
+export AI_AUTH_MODE="chatgpt"
 
-export OPENAI_BASE_URL="https://a2neai.com/v1"
-export OPENAI_MODEL="grok-4.5"
-export OPENAI_REASONING_EFFORT="high"
+# 数据共享模式 (支持 shared-team / isolated / 自定义分组):
+# - "shared-team" 或 "shared": 共享全部会话记录、历史会话与数据库 (默认推荐，与 codex 其它别名无缝续接会话)
+# - "isolated" 或 "private": 完全独立私有空间，不与其他 alias 共享任何对话
+# - 自定义分组名 (如 "chatgpt-oauth", "work"): 仅在相同分组名的 alias 之间共享
+export AI_HOME_PROFILE="${AI_HOME_PROFILE:-shared-team}"
 
-# Shared Codex state profile.
-export AI_HOME_PROFILE="shared-team"
+# ChatGPT OAuth 模式默认通过设备码登录（ai codexg login），也可通过浏览器回调登录（ai codexg login --browser），
+# 凭据独立保存在 ~/.local/share/ai/codex/auth/codexg/ 中，无需配置 OPENAI_BASE_URL 或 OPENAI_API_KEY。

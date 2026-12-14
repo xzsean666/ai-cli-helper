@@ -497,6 +497,7 @@ EOF
         fi
 
         # pnpm wrapper shim: 修复 Codex 等工具调用 `pnpm add -g @openai/codex` 未带 @latest 导致无法更新陷入死循环
+        # 同时防止 Corepack 下载提示在非交互场景挂起，并确保全局安装使用原始 HOME 的 pnpm/npm 配置
         local pnpm_shim="$cli_home/.local/bin/pnpm"
         if [ ! -f "$pnpm_shim" ]; then
             cat << 'EOF' > "$pnpm_shim"
@@ -539,6 +540,11 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+export COREPACK_ENABLE_DOWNLOAD_PROMPT="${COREPACK_ENABLE_DOWNLOAD_PROMPT:-0}"
+if [ "$has_add" = true ] && [ "$has_global" = true ] && [ -n "$AI_ORIGINAL_HOME" ]; then
+    export HOME="$AI_ORIGINAL_HOME"
+fi
 
 exec "$REAL_PNPM" "${ARGS[@]}"
 EOF
@@ -808,3 +814,48 @@ reset_cli_home() {
         fi
     fi
 }
+
+install_global_cli_packages() {
+    local real_home="${AI_ORIGINAL_HOME:-$HOME}"
+    local pkgs=("$@")
+    [ ${#pkgs[@]} -eq 0 ] && return 0
+
+    if command -v pnpm >/dev/null 2>&1; then
+        # Bypass any per-alias pnpm shim and avoid Corepack interactive prompts;
+        # run under real_home so pnpm reads ~/.npmrc and ~/.config/pnpm/config.yaml.
+        local real_pnpm=""
+        local self_shim="$HOME/.local/bin/pnpm"
+        while IFS= read -r candidate; do
+            if [ -x "$candidate" ] && [ "$candidate" != "$self_shim" ]; then
+                real_pnpm="$candidate"
+                break
+            fi
+        done < <(which -a pnpm 2>/dev/null)
+        real_pnpm="${real_pnpm:-pnpm}"
+
+        local pnpm_opts=()
+        if HOME="$real_home" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 "$real_pnpm" help add </dev/null 2>/dev/null | grep -q -- '--allow-build'; then
+            local pkg pkg_name
+            for pkg in "${pkgs[@]}"; do
+                pkg_name="$pkg"
+                if [[ "$pkg_name" == @*/*@* ]] || [[ "$pkg_name" != @* && "$pkg_name" == *@* ]]; then
+                    pkg_name="${pkg_name%@*}"
+                fi
+                pnpm_opts+=("--allow-build=${pkg_name}")
+            done
+        fi
+
+        HOME="$real_home" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 "$real_pnpm" add -g "${pnpm_opts[@]}" "${pkgs[@]}" </dev/null
+        return $?
+    elif command -v npm >/dev/null 2>&1; then
+        HOME="$real_home" npm install -g "${pkgs[@]}" </dev/null
+        return $?
+    elif command -v bun >/dev/null 2>&1; then
+        HOME="$real_home" bun install -g "${pkgs[@]}" </dev/null
+        return $?
+    fi
+
+    echo "[ERROR] Neither pnpm, npm, nor bun was found in PATH." >&2
+    return 1
+}
+export -f install_global_cli_packages
