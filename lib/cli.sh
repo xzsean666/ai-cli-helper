@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-if [ -z "$AI_CONFIG_DIR" ]; then
-    if [ -n "$AI_ORIGINAL_HOME" ] && [ -d "$AI_ORIGINAL_HOME/.config/ai" ]; then
+if [ -z "${AI_CONFIG_DIR:-}" ]; then
+    if [ -n "${AI_ORIGINAL_HOME:-}" ] && [ -d "$AI_ORIGINAL_HOME/.config/ai" ]; then
         AI_CONFIG_DIR="$AI_ORIGINAL_HOME/.config/ai"
     else
         AI_CONFIG_DIR="$HOME/.config/ai"
@@ -16,17 +16,14 @@ run_cli() {
     local cli_script="$AI_CONFIG_DIR/cli/${target_cmd}.sh"
 
     if [ ! -f "$cli_script" ]; then
-        # 2. 尝试模糊匹配底层真实的 CLI 类型（例如 codexa -> codex）
+        # 2. 匹配底层真实的 CLI 类型（例如 codexa -> codex）
         local matched_cli=""
-        for base in codex claude gemini aider qwen openai agy; do
-            if [[ "$target_cmd" == "${base}"* ]]; then
-                matched_cli="$base"
-                break
-            fi
-        done
+        matched_cli=$(resolve_base_cli "$target_cmd" || true)
 
         if [ -n "$matched_cli" ] && [ -f "$AI_CONFIG_DIR/cli/${matched_cli}.sh" ]; then
             cli_script="$AI_CONFIG_DIR/cli/${matched_cli}.sh"
+        elif [ -f "$AI_CONFIG_DIR/providers/${target_cmd}.sh" ]; then
+            die "'$target_cmd' is a provider config, not a CLI name. Use 'ai -p $target_cmd <cli>' or 'ai provider use $target_cmd && ai claude'."
         else
             die "No suitable CLI wrapper found for '$target_cmd'"
         fi
@@ -35,7 +32,7 @@ run_cli() {
     # 记录当前调用的具体别名，供底层 CLI wrapper 识别
     export AI_ACTIVE_ALIAS="$target_cmd"
 
-    # 根据命令别名（如 codexa / agya）自动加载对应环境（若存在 providers/agya.sh 优先加载，否则使用 active provider）
+    # 加载对应环境（支持 -p/--provider 显式覆盖、别名专属配置、以及 current_provider）
     load_environment "$target_cmd"
 
     # 为该别名创建独立隔离的 HOME

@@ -5,7 +5,7 @@ CURRENT_PROVIDER_FILE="$AI_CONFIG_DIR/current_provider"
 
 get_current_provider() {
     if [ -f "$CURRENT_PROVIDER_FILE" ]; then
-        cat "$CURRENT_PROVIDER_FILE" | tr -d ' \n\r'
+        tr -d ' \n\r' < "$CURRENT_PROVIDER_FILE"
     else
         echo "openai"
     fi
@@ -13,11 +13,15 @@ get_current_provider() {
 
 set_current_provider() {
     local provider="$1"
+    if [ -z "$provider" ]; then
+        error "Please specify a provider name."
+        return 1
+    fi
     if [ ! -f "$AI_CONFIG_DIR/providers/${provider}.sh" ]; then
         error "Provider configuration 'providers/${provider}.sh' does not exist."
         return 1
     fi
-    echo "$provider" > "$CURRENT_PROVIDER_FILE"
+    printf '%s\n' "$provider" > "$CURRENT_PROVIDER_FILE"
     success "Switched current provider to: ${BOLD}${provider}${NC}"
 }
 
@@ -25,9 +29,9 @@ list_providers() {
     local current
     current=$(get_current_provider)
     info "Available Providers:"
+    local p_file p_name
     for p_file in "$AI_CONFIG_DIR/providers/"*.sh; do
         [ -e "$p_file" ] || continue
-        local p_name
         p_name=$(basename "$p_file" .sh)
         if [ "$p_name" = "$current" ]; then
             echo -e "  ${GREEN}* ${p_name} (current)${NC}"
@@ -40,9 +44,12 @@ list_providers() {
 add_provider() {
     local provider="$1"
     if [ -z "$provider" ]; then
-        read -p "Enter new provider name: " provider
+        read -r -p "Enter new provider name: " provider
     fi
     [ -z "$provider" ] && die "Provider name cannot be empty."
+    if [[ ! "$provider" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        die "Invalid provider name '$provider'. Use only letters, numbers, '.', '_', or '-'."
+    fi
 
     local target_provider="$AI_CONFIG_DIR/providers/${provider}.sh"
     local target_secret="$AI_CONFIG_DIR/secrets/${provider}.sh"
@@ -51,12 +58,19 @@ add_provider() {
         warn "Provider config '$provider' already exists."
     else
         if [ -f "$AI_CONFIG_DIR/templates/provider.sh.template" ]; then
-            cp "$AI_CONFIG_DIR/templates/provider.sh.template" "$target_provider"
-            sed -i "s/AI_PROVIDER_NAME=\"custom\"/AI_PROVIDER_NAME=\"$provider\"/" "$target_provider"
+            python3 -c '
+import sys
+src, dst, name = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(src, "r", encoding="utf-8") as f:
+    content = f.read()
+content = content.replace("AI_PROVIDER_NAME=\"custom\"", f"AI_PROVIDER_NAME=\"{name}\"")
+with open(dst, "w", encoding="utf-8") as f:
+    f.write(content)
+' "$AI_CONFIG_DIR/templates/provider.sh.template" "$target_provider" "$provider"
         else
-            cat << 'EOF' > "$target_provider"
-# Provider configuration for custom provider
-export AI_PROVIDER_NAME="custom"
+            cat << EOF > "$target_provider"
+# Provider configuration for $provider
+export AI_PROVIDER_NAME="$provider"
 export OPENAI_BASE_URL="https://api.openai.com/v1"
 export ANTHROPIC_BASE_URL="https://api.anthropic.com"
 export GEMINI_BASE_URL="https://generativelanguage.googleapis.com"
@@ -89,13 +103,15 @@ EOF
 remove_provider() {
     local provider="$1"
     [ -z "$provider" ] && die "Please specify provider to remove."
-    
+
     local target_provider="$AI_CONFIG_DIR/providers/${provider}.sh"
     local target_secret="$AI_CONFIG_DIR/secrets/${provider}.sh"
 
     if [ -f "$target_provider" ]; then
         rm -f "$target_provider"
         success "Removed provider config: $target_provider"
+    else
+        warn "Provider config not found: $target_provider"
     fi
     if [ -f "$target_secret" ]; then
         rm -f "$target_secret"

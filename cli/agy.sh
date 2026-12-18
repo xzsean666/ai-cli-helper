@@ -2,12 +2,24 @@
 
 # Launcher wrapper for Google Antigravity CLI (agy)
 if ! command -v agy >/dev/null 2>&1; then
-    echo "[ERROR] 'agy' CLI binary was not found in PATH."
+    echo "[ERROR] 'agy' CLI binary was not found in PATH." >&2
     exit 1
 fi
 
-TARGET_ALIAS="${AI_ACTIVE_ALIAS:-${AI_ACTIVE_PROVIDER:-agy}}"
+WRAPPER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 ORIG_HOME="${AI_ORIGINAL_HOME:-$HOME}"
+AI_CONFIG_DIR="${AI_CONFIG_DIR:-$ORIG_HOME/.config/ai}"
+if [ -f "$AI_CONFIG_DIR/lib/common.sh" ]; then
+    # shellcheck source=/dev/null
+    source "$AI_CONFIG_DIR/lib/common.sh"
+elif [ -f "$WRAPPER_DIR/../lib/common.sh" ]; then
+    # shellcheck source=/dev/null
+    source "$WRAPPER_DIR/../lib/common.sh"
+fi
+LIB_DIR="$(resolve_lib_dir)"
+
+TARGET_ALIAS="${AI_ACTIVE_ALIAS:-${AI_ACTIVE_PROVIDER:-agy}}"
+ACTIVE_PROVIDER="${AI_ACTIVE_PROVIDER:-$TARGET_ALIAS}"
 AUTH_STORE_DIR="$ORIG_HOME/.local/share/ai/agy/auth/$TARGET_ALIAS"
 
 APP_DATA_DIR="$HOME/.gemini/antigravity-cli"
@@ -15,80 +27,33 @@ RUNTIME_TOKEN="$APP_DATA_DIR/antigravity-oauth-token"
 STORED_TOKEN="$AUTH_STORE_DIR/antigravity-oauth-token"
 STORED_EMAIL_FILE="$AUTH_STORE_DIR/email.txt"
 
-mkdir -p "$AUTH_STORE_DIR/run"
-mkdir -p "$APP_DATA_DIR"
-mkdir -p "$HOME/.gemini"
+mkdir -p "$AUTH_STORE_DIR/run" "$APP_DATA_DIR" "$HOME/.gemini"
 
-# Helper function to extract email from an OAuth token file
 get_token_email() {
-    local token_file="$1"
-    if [ -s "$token_file" ]; then
-        python3 -c "
-import json, sys, urllib.request
-try:
-    with open('$token_file') as f: data = json.load(f)
-    token = data.get('token', {})
-    acc = token.get('access_token', '') if isinstance(token, dict) else ''
-    if acc:
-        req = urllib.request.Request(f'https://oauth2.googleapis.com/tokeninfo?access_token={acc}')
-        with urllib.request.urlopen(req, timeout=2) as resp:
-            em = json.loads(resp.read().decode()).get('email', '')
-            if em:
-                print(em)
-                sys.exit(0)
-except Exception:
-    pass
-sys.exit(1)
-" 2>/dev/null
-    fi
+    python3 "$LIB_DIR/auth.py" google-email "$1" 2>/dev/null
 }
 
-# Helper subcommands for OAuth credential management
-case "$1" in
+case "${1:-}" in
     whoami|status)
-        raw_prof="${AI_HOME_PROFILE:-shared-team}"
-        prof_lower=$(echo "$raw_prof" | tr '[:upper:]' '[:lower:]')
-        share_status=""
-        case "$prof_lower" in
-            "isolated"|"isolate"|"private"|"standalone")
-                share_status="Isolated (private to $TARGET_ALIAS)"
-                ;;
-            "shared"|"share"|"shared-team"|"shared-data"|"common"|"team")
-                if [ "$AI_SHARE_DATA" = "false" ]; then
-                    share_status="Isolated (private to $TARGET_ALIAS)"
-                else
-                    share_status="Shared (global: shared-data)"
-                fi
-                ;;
-            *)
-                if [ "$prof_lower" = "$TARGET_ALIAS" ]; then
-                    share_status="Isolated (private to $TARGET_ALIAS)"
-                else
-                    share_status="Shared (group pool: $raw_prof)"
-                fi
-                ;;
-        esac
-
+        resolve_data_profile "$TARGET_ALIAS" "${AI_HOME_PROFILE:-shared-team}" "${AI_SHARE_DATA:-}"
         echo "Profile / Alias: $TARGET_ALIAS"
-        echo "HOME Profile:    $raw_prof"
-        echo "Data Sharing:    $share_status"
+        echo "Active Provider: $ACTIVE_PROVIDER"
+        echo "HOME Profile:    $AI_RESOLVED_PROFILE"
+        echo "Data Sharing:    $AI_DATA_SHARING_DESC"
         echo "HOME Directory:  $HOME"
         echo "Auth Storage:    $AUTH_STORE_DIR"
-        
+
         token_to_check=""
-        if [ -s "$RUNTIME_TOKEN" ]; then
-            token_to_check="$RUNTIME_TOKEN"
-        elif [ -s "$STORED_TOKEN" ]; then
-            token_to_check="$STORED_TOKEN"
-        fi
+        [ -s "$RUNTIME_TOKEN" ] && token_to_check="$RUNTIME_TOKEN"
+        [ -z "$token_to_check" ] && [ -s "$STORED_TOKEN" ] && token_to_check="$STORED_TOKEN"
 
         email=""
         if [ -n "$token_to_check" ]; then
-            email=$(get_token_email "$token_to_check")
+            email=$(get_token_email "$token_to_check" || true)
             if [ -n "$email" ]; then
-                echo "$email" > "$STORED_EMAIL_FILE" 2>/dev/null
+                printf '%s\n' "$email" > "$STORED_EMAIL_FILE" 2>/dev/null || true
             elif [ -s "$STORED_EMAIL_FILE" ]; then
-                email=$(cat "$STORED_EMAIL_FILE" 2>/dev/null)
+                email=$(cat "$STORED_EMAIL_FILE" 2>/dev/null || true)
             fi
             if [ -n "$email" ]; then
                 echo "Google Account:  $email"
@@ -111,7 +76,6 @@ case "$1" in
         ;;
     login|auth)
         echo "[INFO] Initiating Google OAuth login for alias '$TARGET_ALIAS'..."
-        # Clear existing creds so agy prompts for new authentication
         rm -f "$STORED_TOKEN" "$STORED_EMAIL_FILE"
         rm -f "$AUTH_STORE_DIR/oauth_creds.json" "$AUTH_STORE_DIR/google_accounts.json"
         rm -f "$RUNTIME_TOKEN"
@@ -121,21 +85,7 @@ case "$1" in
 esac
 
 # Pre-execution: ensure profile runtime directory and auth store are in sync
-if [ -s "$STORED_TOKEN" ] && [ ! -s "$RUNTIME_TOKEN" ]; then
-    cp -f "$STORED_TOKEN" "$RUNTIME_TOKEN"
-    chmod 600 "$RUNTIME_TOKEN" 2>/dev/null || true
-elif [ -s "$RUNTIME_TOKEN" ] && [ ! -s "$STORED_TOKEN" ]; then
-    cp -f "$RUNTIME_TOKEN" "$STORED_TOKEN"
-    chmod 600 "$STORED_TOKEN" 2>/dev/null || true
-elif [ -s "$STORED_TOKEN" ] && [ -s "$RUNTIME_TOKEN" ]; then
-    if [ "$STORED_TOKEN" -nt "$RUNTIME_TOKEN" ]; then
-        cp -f "$STORED_TOKEN" "$RUNTIME_TOKEN"
-        chmod 600 "$RUNTIME_TOKEN" 2>/dev/null || true
-    elif [ "$RUNTIME_TOKEN" -nt "$STORED_TOKEN" ]; then
-        cp -f "$RUNTIME_TOKEN" "$STORED_TOKEN"
-        chmod 600 "$STORED_TOKEN" 2>/dev/null || true
-    fi
-fi
+sync_auth_files "$STORED_TOKEN" "$RUNTIME_TOKEN"
 
 if [ -f "$AUTH_STORE_DIR/oauth_creds.json" ] && [ ! -f "$HOME/.gemini/oauth_creds.json" ]; then
     cp -f "$AUTH_STORE_DIR/oauth_creds.json" "$HOME/.gemini/oauth_creds.json" 2>/dev/null || true
@@ -144,18 +94,28 @@ if [ -f "$AUTH_STORE_DIR/google_accounts.json" ] && [ ! -f "$HOME/.gemini/google
     cp -f "$AUTH_STORE_DIR/google_accounts.json" "$HOME/.gemini/google_accounts.json" 2>/dev/null || true
 fi
 
-# Trap to sync any updated or newly obtained credentials back to the alias auth store
+_AGY_SYNCED=0
 sync_auth_back() {
-    if [ -n "$BG_SYNC_PID" ]; then
+    [ "$_AGY_SYNCED" -eq 1 ] && return 0
+    _AGY_SYNCED=1
+
+    if [ -n "${BG_SYNC_PID:-}" ]; then
         kill "$BG_SYNC_PID" 2>/dev/null || true
     fi
 
     if [ -s "$RUNTIME_TOKEN" ]; then
+        local token_updated=false
+        if [ ! -f "$STORED_TOKEN" ] || [ "$RUNTIME_TOKEN" -nt "$STORED_TOKEN" ]; then
+            token_updated=true
+        fi
         cp -f "$RUNTIME_TOKEN" "$STORED_TOKEN" 2>/dev/null || true
         chmod 600 "$STORED_TOKEN" 2>/dev/null || true
-        local email
-        email=$(get_token_email "$RUNTIME_TOKEN")
-        [ -n "$email" ] && echo "$email" > "$STORED_EMAIL_FILE" 2>/dev/null
+        # Only query Google tokeninfo when email isn't cached or token actually rotated
+        if [ ! -s "$STORED_EMAIL_FILE" ] || [ "$token_updated" = true ]; then
+            local email
+            email=$(get_token_email "$RUNTIME_TOKEN" || true)
+            [ -n "$email" ] && printf '%s\n' "$email" > "$STORED_EMAIL_FILE" 2>/dev/null || true
+        fi
     fi
     if [ -f "$HOME/.gemini/oauth_creds.json" ]; then
         cp -f "$HOME/.gemini/oauth_creds.json" "$AUTH_STORE_DIR/oauth_creds.json" 2>/dev/null || true
@@ -163,52 +123,39 @@ sync_auth_back() {
     if [ -f "$HOME/.gemini/google_accounts.json" ]; then
         cp -f "$HOME/.gemini/google_accounts.json" "$AUTH_STORE_DIR/google_accounts.json" 2>/dev/null || true
     fi
-    # DO NOT delete $RUNTIME_TOKEN upon exit. HOME is strictly isolated per alias!
 }
 trap sync_auth_back EXIT INT TERM HUP
 
-# Background watcher to sync token as soon as user completes OAuth in browser or token refreshes
-(
-    while kill -0 $$ 2>/dev/null; do
-        sleep 3
-        if [ -s "$RUNTIME_TOKEN" ]; then
-            if [ ! -f "$STORED_TOKEN" ] || [ "$RUNTIME_TOKEN" -nt "$STORED_TOKEN" ]; then
-                cp -f "$RUNTIME_TOKEN" "$STORED_TOKEN" 2>/dev/null || true
-                chmod 600 "$STORED_TOKEN" 2>/dev/null || true
-                email=$(get_token_email "$RUNTIME_TOKEN")
-                [ -n "$email" ] && echo "$email" > "$STORED_EMAIL_FILE" 2>/dev/null
-            fi
-        fi
-    done
-) >/dev/null 2>&1 &
-BG_SYNC_PID=$!
+BG_SYNC_PID=""
+start_auth_watcher "$RUNTIME_TOKEN" "$STORED_TOKEN" "$STORED_EMAIL_FILE" "google-email"
 
-# 关键：完全隔离系统级 DBus / Keyring，强制 agy 使用当前 profile/alias 的专属文件存储，
-# 避免 Linux 桌面环境自动读取或覆盖全局唯一的 GNOME Keyring 导致串号。
-export ORIGINAL_DBUS_SESSION_BUS_ADDRESS="${ORIGINAL_DBUS_SESSION_BUS_ADDRESS:-$DBUS_SESSION_BUS_ADDRESS}"
+# 隔离系统级 DBus / Keyring，避免跨账号串号
+export ORIGINAL_DBUS_SESSION_BUS_ADDRESS="${ORIGINAL_DBUS_SESSION_BUS_ADDRESS:-${DBUS_SESSION_BUS_ADDRESS:-}}"
 export DBUS_SESSION_BUS_ADDRESS="disabled"
 export XDG_RUNTIME_DIR="$AUTH_STORE_DIR/run"
 
 # Unset any nested Antigravity session environment variables so agy runs cleanly
 unset ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_SOURCE_METADATA
 
-# Default to --dangerously-skip-permissions for automated ease unless already specified
+# Detect subcommands/info flags and permission flag
 has_skip_perms=false
+is_subcommand=false
 for arg in "$@"; do
-    if [ "$arg" = "--dangerously-skip-permissions" ]; then
-        has_skip_perms=true
-        break
-    fi
+    case "$arg" in
+        --dangerously-skip-permissions)
+            has_skip_perms=true
+            ;;
+        --version|-v|-V|--help|-h|help|doctor|update|upgrade|mcp|config)
+            is_subcommand=true
+            ;;
+    esac
 done
 
 AGY_ARGS=()
-if [ "${AGY_SKIP_PERMISSIONS:-true}" = "true" ] && [ "$has_skip_perms" = false ]; then
+if [ "$is_subcommand" = false ] && [ "${AGY_SKIP_PERMISSIONS:-true}" = "true" ] && [ "$has_skip_perms" = false ]; then
     AGY_ARGS+=(--dangerously-skip-permissions)
 fi
 AGY_ARGS+=("$@")
 
-# Launch agy
+# Launch agy (trap EXIT runs sync_auth_back once)
 agy "${AGY_ARGS[@]}"
-EXIT_CODE=$?
-sync_auth_back
-exit $EXIT_CODE

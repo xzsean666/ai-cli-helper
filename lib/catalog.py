@@ -4,14 +4,14 @@ AI CLI Helper - Per-Alias Codex Model Catalog Manager
 Generates and manages model catalogs for Codex CLI based on active provider/alias endpoints and universal templates.
 """
 
-import sys
-import os
-import json
 import argparse
+import json
+import os
 import subprocess
-import urllib.request
+import sys
 import urllib.error
-from typing import List, Dict, Any, Optional
+import urllib.request
+from typing import Any, Dict, List, Optional
 
 DEFAULT_USER_AGENT = "curl/8.5.0"
 
@@ -24,7 +24,7 @@ FALLBACK_TERRA_TEMPLATE = {
     "supported_reasoning_levels": [
         {"effort": "low", "description": "Lower reasoning effort"},
         {"effort": "medium", "description": "Balanced reasoning effort"},
-        {"effort": "high", "description": "Higher reasoning effort"}
+        {"effort": "high", "description": "Higher reasoning effort"},
     ],
     "shell_type": "shell_command",
     "visibility": "list",
@@ -53,8 +53,9 @@ FALLBACK_TERRA_TEMPLATE = {
     "supports_search_tool": True,
     "use_responses_lite": True,
     "tool_mode": "code_mode_only",
-    "multi_agent_version": "v2"
+    "multi_agent_version": "v2",
 }
+
 
 def get_base_catalog(template_file: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
     """Fetch base models catalog from template file, codex binary, or fallback."""
@@ -73,7 +74,7 @@ def get_base_catalog(template_file: Optional[str] = None) -> Dict[str, Dict[str,
             ["codex", "debug", "models"],
             capture_output=True,
             text=True,
-            timeout=5
+            timeout=5,
         )
         if res.returncode == 0 and res.stdout.strip():
             data = json.loads(res.stdout)
@@ -85,7 +86,10 @@ def get_base_catalog(template_file: Optional[str] = None) -> Dict[str, Dict[str,
 
     return {"gpt-5.6-terra": FALLBACK_TERRA_TEMPLATE}
 
-def fetch_upstream_models(base_url: str, api_key: Optional[str] = None, timeout: int = 4) -> List[str]:
+
+def fetch_upstream_models(
+    base_url: str, api_key: Optional[str] = None, timeout: int = 4
+) -> List[str]:
     """Fetch list of available model IDs from upstream /models endpoint."""
     urls_to_try = []
     clean_url = base_url.rstrip("/")
@@ -108,7 +112,11 @@ def fetch_upstream_models(base_url: str, api_key: Optional[str] = None, timeout:
                 if resp.status == 200:
                     data = json.loads(resp.read().decode("utf-8"))
                     models_list = data.get("data", [])
-                    ids = [m["id"] for m in models_list if isinstance(m, dict) and "id" in m]
+                    ids = [
+                        m["id"]
+                        for m in models_list
+                        if isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"]
+                    ]
                     if ids:
                         return ids
         except Exception as e:
@@ -118,37 +126,56 @@ def fetch_upstream_models(base_url: str, api_key: Optional[str] = None, timeout:
         raise last_error
     return []
 
-def filter_and_sort_models(raw_ids: List[str], default_model: Optional[str] = None) -> List[str]:
-    """Filter out non-chat / embedding models and sort sensibly."""
-    ignored_keywords = [
-        "embedding", "text-embedding", "whisper", "tts-", "dall-e",
-        "moderation", "text-search", "bge-", "rerank"
-    ]
+
+def filter_and_sort_models(
+    raw_ids: List[str], default_model: Optional[str] = None
+) -> List[str]:
+    """Filter out non-chat / embedding models, deduplicate, and sort sensibly."""
+    ignored_keywords = (
+        "embedding",
+        "text-embedding",
+        "whisper",
+        "tts-",
+        "dall-e",
+        "moderation",
+        "text-search",
+        "bge-",
+        "rerank",
+    )
+    seen = set()
     chat_models = []
     for mid in raw_ids:
+        if not mid or mid in seen:
+            continue
         low = mid.lower()
         if any(ign in low for ign in ignored_keywords):
             continue
+        seen.add(mid)
         chat_models.append(mid)
 
     def sort_key(m: str):
-        is_default = (m == default_model)
-        is_gpt6 = ("gpt-6" in m)
-        is_gpt5 = ("gpt-5" in m)
-        is_grok = ("grok" in m)
-        rank = 4
-        if is_default:
+        low = m.lower()
+        if m == default_model:
             rank = 0
-        elif is_gpt6:
+        elif "gpt-6" in low:
             rank = 1
-        elif is_gpt5:
+        elif "gpt-5" in low:
             rank = 2
-        elif is_grok:
+        elif "o3" in low or "o4" in low:
             rank = 3
+        elif "claude" in low:
+            rank = 4
+        elif "gemini" in low:
+            rank = 5
+        elif "grok" in low:
+            rank = 6
+        else:
+            rank = 7
         return (rank, m)
 
     chat_models.sort(key=sort_key)
     return chat_models
+
 
 def generate_catalog(
     base_url: Optional[str],
@@ -158,22 +185,24 @@ def generate_catalog(
     explicit_models: Optional[List[str]] = None,
     template_file: Optional[str] = None,
     alias: Optional[str] = None,
-    timeout: int = 4
+    timeout: int = 4,
 ) -> bool:
     """Generate model catalog JSON and save to output_path using live API or template fallback."""
     base_map = get_base_catalog(template_file)
     model_ids = None
 
     if explicit_models:
-        model_ids = explicit_models
+        model_ids = filter_and_sort_models(explicit_models, default_model)
     elif base_url:
         try:
             raw_ids = fetch_upstream_models(base_url, api_key, timeout=timeout)
             model_ids = filter_and_sort_models(raw_ids, default_model)
         except Exception as e:
-            print(f"[INFO] Upstream API models query skipped/unavailable ({e}). Falling back to template catalog.", file=sys.stderr)
+            print(
+                f"[INFO] Upstream API models query skipped/unavailable ({e}). Falling back to template catalog.",
+                file=sys.stderr,
+            )
 
-    # If no live models were discovered, fallback to models from base template
     if not model_ids:
         model_ids = list(base_map.keys())
         if default_model and default_model not in model_ids:
@@ -191,7 +220,7 @@ def generate_catalog(
             entry["priority"] = idx + 1
             entry["upgrade"] = None
         else:
-            is_six = ("6" in mid or "astra" in mid)
+            is_six = "6" in mid or "astra" in mid
             proto = astra_proto if is_six else terra_proto
             entry = dict(proto)
             entry["slug"] = mid
@@ -202,19 +231,20 @@ def generate_catalog(
             entry["upgrade"] = None
         catalog_models.append(entry)
 
-    # Ensure output directory exists
     out_dir = os.path.dirname(os.path.abspath(output_path))
     os.makedirs(out_dir, exist_ok=True)
 
-    # Atomic write via temporary file
     tmp_path = f"{output_path}.tmp.{os.getpid()}"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump({"models": catalog_models}, f, indent=2, ensure_ascii=False)
     os.replace(tmp_path, output_path)
 
     visible_count = sum(1 for m in catalog_models if m.get("visibility") == "list")
-    print(f"[SUCCESS] Updated model catalog for '{alias or 'default'}': {visible_count} models saved to {output_path}")
+    print(
+        f"[SUCCESS] Updated model catalog for '{alias or 'default'}': {visible_count} models saved to {output_path}"
+    )
     return True
+
 
 def list_catalog(catalog_path: str):
     """Print readable table of models from catalog file."""
@@ -234,16 +264,18 @@ def list_catalog(catalog_path: str):
             name = m.get("display_name", slug)
             vis = m.get("visibility", "list")
             print(f"{prio:<10} {slug:<26} {name:<24} {vis:<10}")
-        print(f"\nTotal: {len(models)} models ({sum(1 for m in models if m.get('visibility') == 'list')} visible)\n")
+        print(
+            f"\nTotal: {len(models)} models ({sum(1 for m in models if m.get('visibility') == 'list')} visible)\n"
+        )
     except Exception as e:
         print(f"[ERROR] Failed to read catalog file: {e}", file=sys.stderr)
         sys.exit(1)
+
 
 def main():
     parser = argparse.ArgumentParser(description="Codex Model Catalog Manager")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
-    # Generate command
     gen_parser = subparsers.add_parser("generate", help="Generate or refresh catalog JSON")
     gen_parser.add_argument("--base-url", help="Upstream API base URL")
     gen_parser.add_argument("--api-key", help="Upstream API key")
@@ -254,14 +286,17 @@ def main():
     gen_parser.add_argument("--template-file", help="Universal catalog template JSON file")
     gen_parser.add_argument("--timeout", type=int, default=4, help="Fetch timeout in seconds")
 
-    # List command
     list_parser = subparsers.add_parser("list", help="List models in a catalog JSON file")
     list_parser.add_argument("--catalog", required=True, help="Path to catalog JSON file")
 
     args = parser.parse_args()
 
     if args.command == "generate":
-        explicit = [m.strip() for m in args.models.split(",") if m.strip()] if args.models else None
+        explicit = (
+            [m.strip() for m in args.models.split(",") if m.strip()]
+            if args.models
+            else None
+        )
         ok = generate_catalog(
             base_url=args.base_url,
             api_key=args.api_key,
@@ -270,11 +305,12 @@ def main():
             explicit_models=explicit,
             template_file=args.template_file,
             alias=args.alias,
-            timeout=args.timeout
+            timeout=args.timeout,
         )
         sys.exit(0 if ok else 1)
     elif args.command == "list":
         list_catalog(args.catalog)
+
 
 if __name__ == "__main__":
     main()

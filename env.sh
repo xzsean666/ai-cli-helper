@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Environment initialization script for AI CLI Helper
-# Sourced by ~/.bashrc or ~/.zshrc to configure PATH and shell environment.
+# Sourced by ~/.bashrc or ~/.zshrc to configure PATH, completions, and shell environment.
 
 AI_CONFIG_DIR="${AI_CONFIG_DIR:-${AI_ORIGINAL_HOME:-$HOME}/.config/ai}"
 
@@ -24,14 +24,29 @@ fi
 
 # Determine if script is being sourced or executed directly
 IS_SOURCED=0
-if [ -n "$ZSH_VERSION" ]; then
-    case "$ZSH_EVAL_CONTEXT" in
+if [ -n "${ZSH_VERSION:-}" ]; then
+    case "${ZSH_EVAL_CONTEXT:-}" in
         *:file*) IS_SOURCED=1 ;;
     esac
-elif [ -n "$BASH_VERSION" ]; then
-    if [ "${BASH_SOURCE[0]}" != "$0" ] && [ -n "${BASH_SOURCE[0]}" ]; then
+elif [ -n "${BASH_VERSION:-}" ]; then
+    if [ "${BASH_SOURCE[0]:-}" != "$0" ] && [ -n "${BASH_SOURCE[0]:-}" ]; then
         IS_SOURCED=1
     fi
+fi
+
+# Load interactive shell completions when sourced
+if [ "$IS_SOURCED" -eq 1 ]; then
+    case "$-" in
+        *i*)
+            if [ -n "${ZSH_VERSION:-}" ] && [ -f "$AI_CONFIG_DIR/completions/ai.zsh" ]; then
+                # shellcheck source=/dev/null
+                source "$AI_CONFIG_DIR/completions/ai.zsh"
+            elif [ -n "${BASH_VERSION:-}" ] && [ -f "$AI_CONFIG_DIR/completions/ai.bash" ]; then
+                # shellcheck source=/dev/null
+                source "$AI_CONFIG_DIR/completions/ai.bash"
+            fi
+            ;;
+    esac
 fi
 
 # If executed directly (not sourced by shell), run installation/setup

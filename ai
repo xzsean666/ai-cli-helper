@@ -13,7 +13,7 @@ SCRIPT_DIR="$( cd -P "$( dirname "$SOURCE" )" >/dev/null 2>&1 && pwd )"
 export AI_ORIGINAL_HOME="${AI_ORIGINAL_HOME:-$HOME}"
 
 # Determine config directory reliably regardless of whether HOME is redirected
-if [ -z "$AI_CONFIG_DIR" ]; then
+if [ -z "${AI_CONFIG_DIR:-}" ]; then
     if [ -n "$AI_ORIGINAL_HOME" ] && [ -d "$AI_ORIGINAL_HOME/.config/ai" ]; then
         AI_CONFIG_DIR="$AI_ORIGINAL_HOME/.config/ai"
     elif [ -d "$HOME/.config/ai" ]; then
@@ -32,20 +32,27 @@ export AI_CONFIG_DIR
 if [ -d "$SCRIPT_DIR/lib" ]; then
     LIB_DIR="$SCRIPT_DIR/lib"
 elif [ -d "$SCRIPT_DIR/../lib" ]; then
-    # Installed layout: bin/ai with lib/ alongside bin/.
     LIB_DIR="$(cd "$SCRIPT_DIR/../lib" >/dev/null 2>&1 && pwd)"
 elif [ -d "$AI_CONFIG_DIR/lib" ]; then
     LIB_DIR="$AI_CONFIG_DIR/lib"
 else
-    echo "[ERROR] Cannot locate lib/ directory for AI CLI Helper."
+    echo "[ERROR] Cannot locate lib/ directory for AI CLI Helper." >&2
     exit 1
 fi
+export AI_LIB_DIR="$LIB_DIR"
 
 # Load libraries
+# shellcheck source=/dev/null
 source "$LIB_DIR/utils.sh"
+# shellcheck source=/dev/null
+source "$LIB_DIR/common.sh"
+# shellcheck source=/dev/null
 source "$LIB_DIR/provider.sh"
+# shellcheck source=/dev/null
 source "$LIB_DIR/env.sh"
+# shellcheck source=/dev/null
 source "$LIB_DIR/cli.sh"
+# shellcheck source=/dev/null
 source "$LIB_DIR/doctor.sh"
 
 show_help() {
@@ -54,7 +61,7 @@ ${BOLD}AI CLI Helper${NC} - One Command. Every AI CLI.
 
 ${BOLD}USAGE:${NC}
   ai <command> [args]
-  ai <cli_name_or_alias> [args]  (e.g., ai codex, ai codexa, ai agy, ai agya, ai agyb)
+  ai [-p|--provider <name>] <cli_or_alias> [args]
 
 ${BOLD}PROVIDER COMMANDS:${NC}
   ai provider use <name>     Switch default active provider
@@ -65,7 +72,7 @@ ${BOLD}PROVIDER COMMANDS:${NC}
 
 ${BOLD}ENVIRONMENT COMMANDS:${NC}
   ai env [alias]             Display environment variables for provider/alias
-  ai env export [alias]      Export environment variables for provider/alias
+  ai env export [alias]      Export environment variables (eval "\$(ai env export)")
   ai env reset               Reset default active provider to 'openai'
 
 ${BOLD}ALIAS ENGINE:${NC}
@@ -73,78 +80,79 @@ ${BOLD}ALIAS ENGINE:${NC}
   在 ~/.config/ai/providers/ 中建立对应的文件，例如 codexa.sh, agya.sh, agyb.sh。
   当执行 'ai <alias>' 时，系统会自动：
   1. 匹配底层真实的 CLI（codex, claude, agy, gemini 等）
-  2. 优先装载 providers/<alias>.sh 与 secrets/<alias>.sh
+  2. 优先装载 providers/<alias>.sh 与 secrets/<alias>.sh（或通过 -p 指定）
   3. 创建独立隔离的 HOME 目录 (~/.local/share/ai/<cli>/<profile>/)
 
 ${BOLD}GOOGLE ANTIGRAVITY (AGY) OAUTH:${NC}
-  agy 使用 Google OAuth 授权，支持多账号独立登录与完全隔离：
-  1. 运行 'ai agya' -> 首次提示 Google 授权链接，在浏览器登录账号 A
-  2. 运行 'ai agyb' -> 首次提示 Google 授权链接，在浏览器登录账号 B
-  3. 各账号 OAuth 凭据完全独立隔离，同时全局共享对话记录、工作空间、历史会话、MCP 与 Skills 配置
-     多终端并发运行不同账号互不干扰、永不串号！任意账号均可无缝继续已有工作空间与会话！
-  4. 辅助指令：
-     ai agya whoami          # 查看当前绑定的 Google 账号
-     ai agya login           # 重新发起登录
-     ai agya logout          # 退出当前账号并清除凭据
-     ai reset agya           # 重置该别名的 HOME 与 Auth 状态
+  ai agya / ai agyb ...      多账号 OAuth 凭据完全独立隔离，支持共享/分组/私有会话池
+  ai agya whoami             查看当前绑定的 Google 账号与共享状态
+  ai agya login / logout     登录或退出当前账号
+  ai reset agya              重置该别名的 HOME 与 Auth 状态
 
 ${BOLD}CODEX (API KEY / CHATGPT OAUTH 混合模式):${NC}
-  Codex 支持 API Key 网关与 ChatGPT OAuth 账号登录的混合与多账号并发模式：
-  1. API 模式 (如 codexa, codexb): 配置 OPENAI_BASE_URL 与 secrets/<alias>.sh 中的 API Key
-  2. ChatGPT OAuth 模式 (如 codexg, codexh):
-     ai codexh login              # 终端设备码登录 (默认 --device-auth，适合远程 SSH 环境)
-     ai codexh login --browser    # 浏览器回调登录
-     ai codexh                    # 启动 ChatGPT OAuth 授权会话
-  3. 各账号凭据独立存储 (~/.local/share/ai/codex/auth/<alias>/)，多终端并发运行永不串号
-  4. 支持统一工作空间模式 (AI_HOME_PROFILE):
-     在 shared-team 模式下，各账号自动共享历史会话与 rollouts，任意账号均可 'codex resume' 续接！
-  5. 辅助指令：
-     ai codex whoami              # 查看当前绑定的 ChatGPT 账号或 API Key 状态
-     ai codex models              # 查看当前别名可用模型列表
-     ai codex sync-models         # 从后端网关同步更新可用模型目录
-     ai codex update              # 更新底层 OpenAI Codex CLI 至最新版本
-     ai codex logout              # 退出当前账号并清除凭据
-     ai reset codex               # 重置该别名的运行时与凭据
+  ai codexh login            终端设备码登录 (--browser 切换浏览器登录)
+  ai codex whoami            查看当前绑定的 ChatGPT 账号或 API Key 状态
+  ai codex models            查看当前别名可用模型列表
+  ai codex sync-models       从后端网关同步更新可用模型目录
+  ai codex update            更新底层 OpenAI Codex CLI 至最新版本
 
 ${BOLD}CLAUDE CODE (API KEY / OAUTH 订阅模式):${NC}
-  Claude Code 支持第三方 API Key 网关与官方 Claude 订阅 (OAuth) 模式：
-  1. API 模式 (如 claude, claudeb): 配置 ANTHROPIC_BASE_URL 与 API Key
-  2. 官方 OAuth 模式 (如 claudeh):
-     ai claudeh login             # 浏览器完成 Claude 官方授权登录
-     ai claudeh                   # 使用官方账号启动 Claude Code
-  3. 各账号凭据独立存储 (~/.local/share/ai/claude/auth/<alias>/)
-  4. 共享项目对话 (AI_HOME_PROFILE="shared-team")：自动共享 projects、sessions 与 history.jsonl
-  5. 辅助指令：
-     ai claude whoami             # 查看当前账号、订阅与 API 状态
-     ai claude logout             # 退出登录
-     ai reset claude              # 重置该别名环境
-
+  ai claudeh login           浏览器完成 Claude 官方授权登录
+  ai claude whoami           查看当前账号、订阅与 API 状态
+  ai claude update           更新 Claude Code CLI 至最新版本
 
 ${BOLD}SYSTEM COMMANDS:${NC}
-  ai doctor                  Run diagnostic check
-  ai update                  Pull latest git updates
-  ai reset [alias] [profile] Reset HOME profile environment (e.g. ai reset agya, ai reset claude)
-  ai init                    Initialize configuration directory structure
+  ai doctor [--all|<alias>]  Run diagnostic check (use --all to scan all aliases)
+  ai update [--all|--cli]    Pull latest git updates (preserving local provider edits)
+  ai reset [alias] [profile] Reset HOME profile environment
+  ai init [--force-providers] Initialize or sync configuration directory
   ai help                    Show this help message
 
 EOF
 }
 
 init_config_dir() {
-    info "Initializing configuration at $AI_CONFIG_DIR ..."
-    mkdir -p "$AI_CONFIG_DIR"/{providers,secrets,cli,lib,templates,bin}
+    local force_providers=false
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --force-providers|--force) force_providers=true ;;
+        esac
+    done
 
-    # Copy files from repository if running from source repo
+    info "Initializing configuration at $AI_CONFIG_DIR ..."
+    mkdir -p "$AI_CONFIG_DIR"/{providers,secrets,cli,lib,templates,bin,completions}
+
+    # Copy core runtime files from repository if running from source repo
     if [ "$SCRIPT_DIR" != "$AI_CONFIG_DIR" ]; then
-        cp -r "$SCRIPT_DIR/providers/"* "$AI_CONFIG_DIR/providers/" 2>/dev/null || true
         cp -r "$SCRIPT_DIR/cli/"* "$AI_CONFIG_DIR/cli/" 2>/dev/null || true
         cp -r "$SCRIPT_DIR/lib/"* "$AI_CONFIG_DIR/lib/" 2>/dev/null || true
         cp -r "$SCRIPT_DIR/templates/"* "$AI_CONFIG_DIR/templates/" 2>/dev/null || true
+        if [ -d "$SCRIPT_DIR/completions" ]; then
+            cp -r "$SCRIPT_DIR/completions/"* "$AI_CONFIG_DIR/completions/" 2>/dev/null || true
+        fi
+
+        # Preserve user-customized provider configs unless --force-providers is passed
+        local p_src p_base p_dst
+        local skipped_providers=0
+        for p_src in "$SCRIPT_DIR/providers/"*.sh; do
+            [ -e "$p_src" ] || continue
+            p_base=$(basename "$p_src")
+            p_dst="$AI_CONFIG_DIR/providers/$p_base"
+            if [ ! -f "$p_dst" ] || [ "$force_providers" = true ]; then
+                cp "$p_src" "$p_dst" 2>/dev/null || true
+            else
+                skipped_providers=$((skipped_providers + 1))
+            fi
+        done
+        if [ "$skipped_providers" -gt 0 ]; then
+            info "Preserved $skipped_providers existing provider config(s) in $AI_CONFIG_DIR/providers (pass --force-providers to overwrite)."
+        fi
+
         if [ -f "$SCRIPT_DIR/env.sh" ]; then
             cp "$SCRIPT_DIR/env.sh" "$AI_CONFIG_DIR/env.sh" 2>/dev/null || true
             chmod +x "$AI_CONFIG_DIR/env.sh" 2>/dev/null || true
         fi
-        # Maintain backward-compatible symlinks in config directory
         ln -sf "env.sh" "$AI_CONFIG_DIR/ai-init.sh" 2>/dev/null || true
         ln -sf "env.sh" "$AI_CONFIG_DIR/init-ai.sh" 2>/dev/null || true
         cp "$SCRIPT_DIR/ai" "$AI_CONFIG_DIR/bin/ai" 2>/dev/null || true
@@ -154,13 +162,22 @@ init_config_dir() {
     fi
 
     # Create secrets if missing
+    local p_file p_name s_file
     for p_file in "$AI_CONFIG_DIR/providers/"*.sh; do
         [ -e "$p_file" ] || continue
-        local p_name
         p_name=$(basename "$p_file" .sh)
-        local s_file="$AI_CONFIG_DIR/secrets/${p_name}.sh"
+        s_file="$AI_CONFIG_DIR/secrets/${p_name}.sh"
         if [ ! -f "$s_file" ]; then
-            cp "$AI_CONFIG_DIR/templates/secret.sh.template" "$s_file"
+            if [ -f "$AI_CONFIG_DIR/templates/secret.sh.template" ]; then
+                cp "$AI_CONFIG_DIR/templates/secret.sh.template" "$s_file"
+            else
+                cat << 'EOF' > "$s_file"
+# Secret configuration template
+export OPENAI_API_KEY=""
+export ANTHROPIC_API_KEY=""
+export GEMINI_API_KEY=""
+EOF
+            fi
             chmod 600 "$s_file"
         fi
     done
@@ -173,9 +190,9 @@ init_config_dir() {
     # Add to ~/.zshrc or ~/.bashrc if needed (macOS defaults to zsh)
     local SHELL_RC=""
     local user_home="${AI_ORIGINAL_HOME:-$HOME}"
-    if [[ "$SHELL" == *"zsh"* ]] || [ -n "$ZSH_VERSION" ]; then
+    if [[ "${SHELL:-}" == *"zsh"* ]] || [ -n "${ZSH_VERSION:-}" ]; then
         SHELL_RC="$user_home/.zshrc"
-    elif [[ "$SHELL" == *"bash"* ]] || [ -n "$BASH_VERSION" ]; then
+    elif [[ "${SHELL:-}" == *"bash"* ]] || [ -n "${BASH_VERSION:-}" ]; then
         SHELL_RC="$user_home/.bashrc"
     elif [ -f "$user_home/.zshrc" ]; then
         SHELL_RC="$user_home/.zshrc"
@@ -184,36 +201,58 @@ init_config_dir() {
     fi
 
     if [ -n "$SHELL_RC" ]; then
-        # Clean up old legacy init script references if they exist
-        if grep -qE "(init-ai\.sh|ai-init\.sh)" "$SHELL_RC" 2>/dev/null; then
-            sed -i.bak '/init-ai\.sh/d;/ai-init\.sh/d' "$SHELL_RC" && rm -f "${SHELL_RC}.bak"
+        # Clean up legacy init script references while preserving symlinks
+        if [ -f "$SHELL_RC" ] && grep -qE "(init-ai\.sh|ai-init\.sh)" "$SHELL_RC" 2>/dev/null; then
+            local real_rc
+            real_rc=$(portable_realpath "$SHELL_RC")
+            python3 -c '
+import sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    lines = f.readlines()
+filtered = [l for l in lines if "init-ai.sh" not in l and "ai-init.sh" not in l]
+with open(p, "w", encoding="utf-8") as f:
+    f.writelines(filtered)
+' "$real_rc" 2>/dev/null || true
         fi
         if ! grep -q "config/ai/env.sh" "$SHELL_RC" 2>/dev/null; then
-            echo "" >> "$SHELL_RC"
-            echo "# AI CLI Helper Initialization" >> "$SHELL_RC"
-            echo "[ -f \"$AI_CONFIG_DIR/env.sh\" ] && source \"$AI_CONFIG_DIR/env.sh\"" >> "$SHELL_RC"
+            {
+                echo ""
+                echo "# AI CLI Helper Initialization"
+                echo "[ -f \"$AI_CONFIG_DIR/env.sh\" ] && source \"$AI_CONFIG_DIR/env.sh\""
+            } >> "$SHELL_RC"
             success "Added env script entry to $SHELL_RC"
         else
             info "Env script already sourced in $SHELL_RC"
         fi
     fi
 
-    success "Initialization complete! Run 'source $SHELL_RC' or restart your terminal."
+    success "Initialization complete! Run 'source ${SHELL_RC:-$AI_CONFIG_DIR/env.sh}' or restart your terminal."
     info "ChatGPT OAuth example: ai codexh login && ai codexh"
     info "Google Antigravity OAuth example: ai agya && ai agyb"
 }
 
 update_repo() {
+    local update_cli=false
+    local init_args=()
+    local arg
+    for arg in "$@"; do
+        case "$arg" in
+            --all|--cli) update_cli=true ;;
+            --force-providers|--force) init_args+=("$arg") ;;
+        esac
+    done
+
     info "Updating AI CLI Helper..."
     if [ -d "$SCRIPT_DIR/.git" ]; then
         (cd "$SCRIPT_DIR" && git pull)
-        init_config_dir
+        init_config_dir "${init_args[@]}"
         success "Update completed successfully."
     else
         warn "Script directory is not a git repository. Cannot run git pull."
     fi
 
-    if [ "$1" = "--all" ] || [ "$1" = "--cli" ]; then
+    if [ "$update_cli" = true ]; then
         info "Updating globally installed AI CLI packages..."
         if install_global_cli_packages @openai/codex@latest @anthropic-ai/claude-code@latest; then
             success "AI CLI packages updated to latest versions."
@@ -225,34 +264,52 @@ update_repo() {
 }
 
 main() {
-    local cmd="$1"
+    # Parse optional global flags before subcommand/CLI alias
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -p|--provider)
+                [ -z "${2:-}" ] && die "Option '$1' requires a provider name."
+                export AI_OVERRIDE_PROVIDER="$2"
+                shift 2
+                ;;
+            --provider=*)
+                export AI_OVERRIDE_PROVIDER="${1#*=}"
+                shift
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+
+    local cmd="${1:-}"
     shift || true
 
     case "$cmd" in
         provider)
-            local subcmd="$1"
+            local subcmd="${1:-}"
             shift || true
             case "$subcmd" in
-                use) set_current_provider "$1" ;;
+                use) set_current_provider "${1:-}" ;;
                 current) get_current_provider ;;
                 list) list_providers ;;
-                add) add_provider "$1" ;;
-                remove|rm) remove_provider "$1" ;;
+                add) add_provider "${1:-}" ;;
+                remove|rm) remove_provider "${1:-}" ;;
                 *) error "Unknown provider command: $subcmd"; show_help ;;
             esac
             ;;
         env)
-            local subcmd="$1"
+            local subcmd="${1:-}"
             shift || true
             case "$subcmd" in
-                ""|show) show_env "$1" ;;
-                export) export_env "$1" ;;
+                ""|show) show_env "${1:-}" ;;
+                export) export_env "${1:-}" ;;
                 reset) set_current_provider "openai" ;;
                 *) show_env "$subcmd" ;;
             esac
             ;;
         doctor)
-            run_doctor
+            run_doctor "$@"
             ;;
         update)
             update_repo "$@"
@@ -261,7 +318,7 @@ main() {
             reset_cli_home "$@"
             ;;
         init)
-            init_config_dir
+            init_config_dir "$@"
             ;;
         help|--help|-h|"")
             show_help

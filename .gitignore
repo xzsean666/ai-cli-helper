@@ -1,3 +1,6 @@
 secrets/*
 !secrets/.gitkeep
 config.sh
+.deploy.env
+__pycache__/
+*.pyc

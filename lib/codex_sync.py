@@ -8,12 +8,16 @@ Ensures that all aliases (e.g. codexa, codexb, codexh) share the exact same
 workspace and session history while preserving per-alias authentication isolation.
 """
 
-import os
-import sys
+import datetime
 import glob
 import json
+import math
+import os
+import re
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tomllib
 
 
@@ -21,26 +25,43 @@ def is_file_open_by_process(path: str) -> bool:
     """Check if a file or directory is actively opened by any process."""
     if not os.path.exists(path):
         return False
-    try:
-        real_p = os.path.realpath(path)
-        for proc in os.listdir("/proc"):
-            if not proc.isdigit():
-                continue
-            fd_dir = os.path.join("/proc", proc, "fd")
-            if not os.path.isdir(fd_dir):
-                continue
-            try:
-                for fd in os.listdir(fd_dir):
-                    fd_path = os.path.join(fd_dir, fd)
-                    try:
-                        if os.path.islink(fd_path) and os.path.realpath(fd_path) == real_p:
-                            return True
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-    except Exception:
-        pass
+
+    if os.path.isdir("/proc"):
+        try:
+            real_p = os.path.realpath(path)
+            for proc in os.listdir("/proc"):
+                if not proc.isdigit():
+                    continue
+                fd_dir = os.path.join("/proc", proc, "fd")
+                if not os.path.isdir(fd_dir):
+                    continue
+                try:
+                    for fd in os.listdir(fd_dir):
+                        fd_path = os.path.join(fd_dir, fd)
+                        try:
+                            if os.path.islink(fd_path) and os.path.realpath(fd_path) == real_p:
+                                return True
+                        except Exception:
+                            pass
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return False
+
+    # Fallback for macOS / BSD without /proc
+    lsof_bin = shutil.which("lsof")
+    if lsof_bin:
+        try:
+            res = subprocess.run(
+                [lsof_bin, "-t", path],
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            return res.returncode == 0 and bool(res.stdout.strip())
+        except Exception:
+            pass
     return False
 
 
@@ -54,48 +75,98 @@ def read_toml(path: str) -> dict:
         return {}
 
 
+_BARE_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _format_toml_key(key: str) -> str:
+    if _BARE_KEY_RE.match(key):
+        return key
+    return json.dumps(key, ensure_ascii=False)
+
+
+def _format_toml_value(val) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        if math.isnan(val):
+            return "nan"
+        if math.isinf(val):
+            return "inf" if val > 0 else "-inf"
+        return repr(val)
+    if isinstance(val, (datetime.datetime, datetime.date, datetime.time)):
+        return val.isoformat()
+    if isinstance(val, str):
+        return json.dumps(val, ensure_ascii=False)
+    if isinstance(val, list):
+        return "[" + ", ".join(_format_toml_value(item) for item in val) + "]"
+    if isinstance(val, dict):
+        pairs = [f"{_format_toml_key(str(k))} = {_format_toml_value(v)}" for k, v in val.items()]
+        return "{ " + ", ".join(pairs) + " }"
+    return json.dumps(str(val), ensure_ascii=False)
+
+
+def _is_array_of_tables(val) -> bool:
+    return isinstance(val, list) and len(val) > 0 and all(isinstance(x, dict) for x in val)
+
+
+def _emit_toml_table(lines: list[str], data: dict, prefix: str = "") -> None:
+    scalars = []
+    subtables = []
+    array_tables = []
+
+    for k, v in data.items():
+        if isinstance(v, dict):
+            subtables.append((str(k), v))
+        elif _is_array_of_tables(v):
+            array_tables.append((str(k), v))
+        else:
+            scalars.append((str(k), v))
+
+    if prefix and (scalars or (not subtables and not array_tables)):
+        if lines:
+            lines.append("")
+        lines.append(f"[{prefix}]")
+
+    for k, v in scalars:
+        lines.append(f"{_format_toml_key(k)} = {_format_toml_value(v)}")
+
+    for k, items in array_tables:
+        header = f"{prefix}.{_format_toml_key(k)}" if prefix else _format_toml_key(k)
+        for item in items:
+            if lines:
+                lines.append("")
+            lines.append(f"[[{header}]]")
+            _emit_toml_table(lines, item, prefix="")
+
+    for k, sub in subtables:
+        sub_prefix = f"{prefix}.{_format_toml_key(k)}" if prefix else _format_toml_key(k)
+        _emit_toml_table(lines, sub, prefix=sub_prefix)
+
+
+def serialize_toml(data: dict) -> str:
+    lines: list[str] = []
+    _emit_toml_table(lines, data)
+    return "\n".join(lines).strip() + ("\n" if lines else "")
+
+
 def write_toml(data: dict, path: str):
-    lines = []
-    # Scalar values first
-    for k, v in data.items():
-        if isinstance(v, dict):
-            continue
-        if isinstance(v, bool):
-            lines.append(f"{k} = {'true' if v else 'false'}")
-        elif isinstance(v, (int, float)):
-            lines.append(f"{k} = {v}")
-        elif isinstance(v, str):
-            lines.append(f'{k} = "{v}"')
-
-    # Tables / sections
-    for k, v in data.items():
-        if isinstance(v, dict):
-            if k == "projects":
-                for proj_path, proj_conf in v.items():
-                    lines.append(f'\n[projects."{proj_path}"]')
-                    if isinstance(proj_conf, dict):
-                        for pk, pv in proj_conf.items():
-                            if isinstance(pv, str):
-                                lines.append(f'{pk} = "{pv}"')
-                            elif isinstance(pv, bool):
-                                lines.append(f"{pk} = {'true' if pv else 'false'}")
-                            elif isinstance(pv, (int, float)):
-                                lines.append(f"{pk} = {pv}")
-            else:
-                lines.append(f"\n[{k}]")
-                if isinstance(v, dict):
-                    for subk, subv in v.items():
-                        if isinstance(subv, bool):
-                            lines.append(f"{subk} = {'true' if subv else 'false'}")
-                        elif isinstance(subv, (int, float)):
-                            lines.append(f"{subk} = {subv}")
-                        elif isinstance(subv, str):
-                            lines.append(f'{subk} = "{subv}"')
-
+    content = serialize_toml(data)
     tmp_path = path + f".tmp.{os.getpid()}"
     with open(tmp_path, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines).strip() + "\n")
+        f.write(content)
     os.replace(tmp_path, path)
+
+
+def _deep_merge_toml(dst: dict, src: dict, overwrite_leaf: bool = False) -> dict:
+    merged = dict(dst)
+    for k, v in src.items():
+        if k in merged and isinstance(merged[k], dict) and isinstance(v, dict):
+            merged[k] = _deep_merge_toml(merged[k], v, overwrite_leaf=(k == "projects" or overwrite_leaf))
+        elif k not in merged or overwrite_leaf:
+            merged[k] = v
+    return merged
 
 
 def merge_config_toml(src_path: str, dst_path: str):
@@ -104,15 +175,7 @@ def merge_config_toml(src_path: str, dst_path: str):
     if not dst_data and not src_data:
         return
 
-    merged = dst_data.copy()
-    for k, v in src_data.items():
-        if k == "projects" and isinstance(v, dict):
-            if "projects" not in merged or not isinstance(merged["projects"], dict):
-                merged["projects"] = {}
-            merged["projects"].update(v)
-        elif k not in merged:
-            merged[k] = v
-
+    merged = _deep_merge_toml(dst_data, src_data, overwrite_leaf=False)
     write_toml(merged, dst_path)
 
 
@@ -134,7 +197,11 @@ def merge_session_index(src_path: str, dst_path: str):
                                     cur_time = records[sid].get("updated_at", "")
                                     new_time = data.get("updated_at", "")
                                     if new_time >= cur_time:
-                                        if new_time == cur_time and not data.get("thread_name") and records[sid].get("thread_name"):
+                                        if (
+                                            new_time == cur_time
+                                            and not data.get("thread_name")
+                                            and records[sid].get("thread_name")
+                                        ):
                                             pass
                                         else:
                                             records[sid] = data
@@ -169,9 +236,50 @@ def merge_history_jsonl(src_path: str, dst_path: str):
                 pass
     tmp_path = dst_path + f".tmp.{os.getpid()}"
     with open(tmp_path, "w", encoding="utf-8") as f:
-        for l in lines:
-            f.write(l + "\n")
+        for line_item in lines:
+            f.write(line_item + "\n")
     os.replace(tmp_path, dst_path)
+
+
+def _merge_threads_table(cur: sqlite3.Cursor) -> bool:
+    """Dynamically upsert threads table using intersecting columns across schemas."""
+    cur.execute('PRAGMA main.table_info("threads")')
+    dst_info = cur.fetchall()
+    cur.execute('PRAGMA src.table_info("threads")')
+    src_info = cur.fetchall()
+
+    dst_cols = {row[1] for row in dst_info}
+    src_cols = [row[1] for row in src_info]
+    common_cols = [c for c in src_cols if c in dst_cols]
+    pk_cols = [row[1] for row in sorted(dst_info, key=lambda r: r[5]) if row[5] > 0]
+
+    if not common_cols or not pk_cols or not all(pk in common_cols for pk in pk_cols):
+        return False
+
+    non_pk_cols = [c for c in common_cols if c not in pk_cols]
+    cols_sql = ", ".join(f'"{c}"' for c in common_cols)
+    pk_sql = ", ".join(f'"{c}"' for c in pk_cols)
+
+    if non_pk_cols:
+        set_sql = ", ".join(f'"{c}" = excluded."{c}"' for c in non_pk_cols)
+        where_sql = (
+            "WHERE excluded.\"updated_at\" >= main.\"threads\".\"updated_at\""
+            if "updated_at" in common_cols
+            else ""
+        )
+        sql = (
+            f'INSERT INTO main."threads" ({cols_sql}) '
+            f'SELECT {cols_sql} FROM src."threads" WHERE true '
+            f"ON CONFLICT({pk_sql}) DO UPDATE SET {set_sql} {where_sql};"
+        )
+    else:
+        sql = (
+            f'INSERT OR IGNORE INTO main."threads" ({cols_sql}) '
+            f'SELECT {cols_sql} FROM src."threads";'
+        )
+
+    cur.execute(sql)
+    return True
 
 
 def merge_sqlite(src_path: str, dst_path: str):
@@ -190,54 +298,38 @@ def merge_sqlite(src_path: str, dst_path: str):
         cur.execute("PRAGMA synchronous=NORMAL;")
         cur.execute("ATTACH DATABASE ? AS src;", (src_path,))
 
-        tables = [r[0] for r in cur.execute("SELECT name FROM src.sqlite_master WHERE type='table'").fetchall()]
+        tables = [
+            r[0]
+            for r in cur.execute(
+                "SELECT name FROM src.sqlite_master WHERE type='table'"
+            ).fetchall()
+        ]
         for table in tables:
             if table in ("sqlite_sequence", "_sqlx_migrations"):
                 continue
 
             if table == "threads":
                 try:
-                    cur.execute("""
-                        INSERT INTO main.threads SELECT * FROM src.threads WHERE true
-                        ON CONFLICT(id) DO UPDATE SET
-                            rollout_path = excluded.rollout_path,
-                            created_at = excluded.created_at,
-                            updated_at = excluded.updated_at,
-                            title = excluded.title,
-                            tokens_used = excluded.tokens_used,
-                            has_user_event = excluded.has_user_event,
-                            archived = excluded.archived,
-                            archived_at = excluded.archived_at,
-                            git_sha = excluded.git_sha,
-                            git_branch = excluded.git_branch,
-                            git_origin_url = excluded.git_origin_url,
-                            model = excluded.model,
-                            reasoning_effort = excluded.reasoning_effort,
-                            created_at_ms = excluded.created_at_ms,
-                            updated_at_ms = excluded.updated_at_ms,
-                            recency_at = excluded.recency_at,
-                            recency_at_ms = excluded.recency_at_ms,
-                            name = excluded.name,
-                            is_pinned = excluded.is_pinned
-                        WHERE excluded.updated_at >= main.threads.updated_at;
-                    """)
-                    continue
+                    if _merge_threads_table(cur):
+                        continue
                 except Exception:
                     pass
 
-            # Generic table merge with INSERT OR IGNORE
             try:
                 cur.execute(f'INSERT OR IGNORE INTO main."{table}" SELECT * FROM src."{table}";')
             except Exception:
                 try:
                     cur.execute(f'PRAGMA main.table_info("{table}")')
-                    dst_cols = set(r[1] for r in cur.fetchall())
+                    dst_cols = {r[1] for r in cur.fetchall()}
                     cur.execute(f'PRAGMA src.table_info("{table}")')
                     src_cols = [r[1] for r in cur.fetchall()]
                     common_cols = [c for c in src_cols if c in dst_cols]
                     if common_cols:
                         cols_str = ", ".join(f'"{c}"' for c in common_cols)
-                        cur.execute(f'INSERT OR IGNORE INTO main."{table}" ({cols_str}) SELECT {cols_str} FROM src."{table}";')
+                        cur.execute(
+                            f'INSERT OR IGNORE INTO main."{table}" ({cols_str}) '
+                            f'SELECT {cols_str} FROM src."{table}";'
+                        )
                 except Exception:
                     pass
 
@@ -273,7 +365,14 @@ def sync_workspace(pool_dir: str, codex_home: str):
     os.makedirs(codex_home, exist_ok=True)
 
     # 1. Shared directories
-    shared_dirs = ["rollouts", "archived_rollouts", "sessions", "skills", "thread-writer-locks", "shell_snapshots"]
+    shared_dirs = [
+        "rollouts",
+        "archived_rollouts",
+        "sessions",
+        "skills",
+        "thread-writer-locks",
+        "shell_snapshots",
+    ]
     for d in shared_dirs:
         p_dir = os.path.join(pool_dir, d)
         c_dir = os.path.join(codex_home, d)
@@ -296,7 +395,7 @@ def sync_workspace(pool_dir: str, codex_home: str):
     p_sidx = os.path.join(pool_dir, "session_index.jsonl")
     c_sidx = os.path.join(codex_home, "session_index.jsonl")
     if not os.path.exists(p_sidx):
-        open(p_sidx, "a").close()
+        open(p_sidx, "a", encoding="utf-8").close()
 
     if os.path.islink(c_sidx):
         if os.path.realpath(c_sidx) != os.path.realpath(p_sidx):
@@ -315,7 +414,7 @@ def sync_workspace(pool_dir: str, codex_home: str):
     p_hist = os.path.join(pool_dir, "history.jsonl")
     c_hist = os.path.join(codex_home, "history.jsonl")
     if not os.path.exists(p_hist):
-        open(p_hist, "a").close()
+        open(p_hist, "a", encoding="utf-8").close()
 
     if os.path.islink(c_hist):
         if os.path.realpath(c_hist) != os.path.realpath(p_hist):

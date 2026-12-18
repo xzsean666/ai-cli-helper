@@ -172,6 +172,7 @@ Codex 支持 **API Key 网关** 与 **ChatGPT OAuth 账号登录** 的混合模�
 - `ai provider remove <name>` : 删除 Provider 配置
 
 ### CLI 启动
+- `ai [-p|--provider <name>] <cli>` : 临时指定 Provider 启动任意 CLI（如 `ai -p openrouter claude`）
 - `ai agy` (Google Antigravity CLI)
 - `ai agya` ~ `ai agyg` (Google OAuth 账号 A ~ G)
 - `ai codex`
@@ -183,7 +184,9 @@ Codex 支持 **API Key 网关** 与 **ChatGPT OAuth 账号登录** 的混合模�
 - `ai openai`
 
 ### Environment & Doctor
-- `ai env` : 查看当前 active Provider 的环境变量
-- `ai doctor` : 检查 CLI 安装、Provider 配置与 Secret 状态
-- `ai update` : Git pull 自动更新
-- `ai init` : 重新初始化配置
+- `ai env [alias]` : 查看当前 active Provider 或指定别名的环境变量
+- `ai env export [alias]` : 导出安全转义后的环境变量（可用于 `eval "$(ai env export)"`）
+- `ai doctor [--all|<alias>]` : 检查环境与账号登录状态（`--all` 扫描全部配置别名）
+- `ai update [--all]` : Git pull 自动更新（默认保留本地已修改的 Provider 配置）
+- `ai init [--force-providers]` : 重新初始化配置目录（加 `--force-providers` 强制覆盖内置 Provider）
+- **自检测试** : 运行 `python3 tests/test_python_libs.py` 与 `bash tests/test_cli_helper.sh`

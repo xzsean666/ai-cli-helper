@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # Header for color definitions & utility logging
+# shellcheck disable=SC2034
 BOLD=$'\033[1m'
 GREEN=$'\033[0;32m'
 BLUE=$'\033[0;34m'
