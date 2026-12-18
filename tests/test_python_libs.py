@@ -125,6 +125,56 @@ class TestCodexSync(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(pool, "sessions", "s1.json")))
             self.assertTrue(os.path.islink(os.path.join(chome, "history.jsonl")))
 
+    def test_toml_array_of_tables_nested_subtables(self):
+        sample = {
+            "items": [
+                {"name": "first", "meta": {"enabled": True, "count": 2}},
+                {"name": "second", "meta": {"enabled": False, "count": 5}},
+            ]
+        }
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "arr.toml")
+            codex_sync.write_toml(sample, path)
+            parsed = codex_sync.read_toml(path)
+            self.assertEqual(parsed, sample)
+
+    def test_sync_workspace_sqlite_local_copy_and_wal_migration(self):
+        with tempfile.TemporaryDirectory() as td:
+            pool = os.path.join(td, "pool")
+            chome = os.path.join(td, "codex_home")
+            os.makedirs(pool, exist_ok=True)
+            os.makedirs(chome, exist_ok=True)
+
+            p_db = os.path.join(pool, "state.sqlite")
+            c_db = os.path.join(chome, "state.sqlite")
+
+            cp = sqlite3.connect(p_db)
+            cp.execute("PRAGMA journal_mode=WAL;")
+            cp.execute("CREATE TABLE threads (id TEXT PRIMARY KEY, updated_at INTEGER, title TEXT)")
+            cp.execute("INSERT INTO threads VALUES ('t1', 100, 'from pool')")
+            cp.commit()
+            cp.close()
+
+            # Simulate legacy symlinked state.sqlite
+            os.symlink(p_db, c_db)
+            codex_sync.sync_workspace(pool, chome)
+
+            # Should now be a real local file, not a symlink
+            self.assertFalse(os.path.islink(c_db))
+            self.assertTrue(os.path.isfile(c_db))
+
+            # Add local update in chome and verify bidirectional sync
+            cc = sqlite3.connect(c_db)
+            cc.execute("INSERT INTO threads VALUES ('t2', 200, 'from local')")
+            cc.commit()
+            cc.close()
+
+            codex_sync.sync_workspace(pool, chome)
+            cp_chk = sqlite3.connect(p_db)
+            rows = dict((r[0], r[2]) for r in cp_chk.execute("SELECT id, updated_at, title FROM threads").fetchall())
+            cp_chk.close()
+            self.assertEqual(rows, {"t1": "from pool", "t2": "from local"})
+
 
 class TestCatalog(unittest.TestCase):
     def test_filter_dedup_and_sort(self):
@@ -209,6 +259,45 @@ class TestAuthHelper(unittest.TestCase):
             os.utime(target, (time.time() - 100, time.time() - 100))
             os.utime(ref, (time.time(), time.time()))
             self.assertEqual(auth.cmd_is_stale(target, 3600, ref), 0)  # ref newer -> stale
+
+    def test_agy_sync_db_and_merge_jsonl(self):
+        with tempfile.TemporaryDirectory() as td:
+            pool_db = os.path.join(td, "pool.db")
+            local_db = os.path.join(td, "local.db")
+
+            c1 = sqlite3.connect(pool_db)
+            c1.execute("CREATE TABLE conversation_summaries (id TEXT PRIMARY KEY, title TEXT)")
+            c1.execute("INSERT INTO conversation_summaries VALUES ('c1', 'pool conv')")
+            c1.commit()
+            c1.close()
+
+            os.symlink(pool_db, local_db)
+            auth.cmd_agy_sync_db(pool_db, local_db)
+            self.assertFalse(os.path.islink(local_db))
+            self.assertTrue(os.path.isfile(local_db))
+
+            c2 = sqlite3.connect(local_db)
+            c2.execute("INSERT INTO conversation_summaries VALUES ('c2', 'local conv')")
+            c2.commit()
+            c2.close()
+            auth.cmd_agy_sync_db(pool_db, local_db, push_only=True)
+
+            c_chk = sqlite3.connect(pool_db)
+            ids = sorted(r[0] for r in c_chk.execute("SELECT id FROM conversation_summaries").fetchall())
+            c_chk.close()
+            self.assertEqual(ids, ["c1", "c2"])
+
+            src_jsonl = os.path.join(td, "src.jsonl")
+            dst_jsonl = os.path.join(td, "dst.jsonl")
+            # Intentionally omit trailing newline
+            with open(dst_jsonl, "w", encoding="utf-8") as f:
+                f.write('{"id":1}')
+            with open(src_jsonl, "w", encoding="utf-8") as f:
+                f.write('{"id":1}\n{"id":2}')
+            auth.cmd_merge_jsonl(src_jsonl, dst_jsonl)
+            with open(dst_jsonl, "r", encoding="utf-8") as f:
+                lines = [json.loads(line) for line in f]
+            self.assertEqual(lines, [{"id": 1}, {"id": 2}])
 
 
 if __name__ == "__main__":

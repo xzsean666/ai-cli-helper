@@ -111,7 +111,9 @@ def _is_array_of_tables(val) -> bool:
     return isinstance(val, list) and len(val) > 0 and all(isinstance(x, dict) for x in val)
 
 
-def _emit_toml_table(lines: list[str], data: dict, prefix: str = "") -> None:
+def _emit_toml_table(
+    lines: list[str], data: dict, prefix: str = "", emit_header: bool = True
+) -> None:
     scalars = []
     subtables = []
     array_tables = []
@@ -124,7 +126,7 @@ def _emit_toml_table(lines: list[str], data: dict, prefix: str = "") -> None:
         else:
             scalars.append((str(k), v))
 
-    if prefix and (scalars or (not subtables and not array_tables)):
+    if emit_header and prefix and (scalars or (not subtables and not array_tables)):
         if lines:
             lines.append("")
         lines.append(f"[{prefix}]")
@@ -138,11 +140,11 @@ def _emit_toml_table(lines: list[str], data: dict, prefix: str = "") -> None:
             if lines:
                 lines.append("")
             lines.append(f"[[{header}]]")
-            _emit_toml_table(lines, item, prefix="")
+            _emit_toml_table(lines, item, prefix=header, emit_header=False)
 
     for k, sub in subtables:
         sub_prefix = f"{prefix}.{_format_toml_key(k)}" if prefix else _format_toml_key(k)
-        _emit_toml_table(lines, sub, prefix=sub_prefix)
+        _emit_toml_table(lines, sub, prefix=sub_prefix, emit_header=True)
 
 
 def serialize_toml(data: dict) -> str:
@@ -241,6 +243,51 @@ def merge_history_jsonl(src_path: str, dst_path: str):
     os.replace(tmp_path, dst_path)
 
 
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _wal_checkpoint(db_path: str) -> None:
+    if not db_path or not os.path.isfile(db_path):
+        return
+    try:
+        conn = sqlite3.connect(db_path, timeout=10.0)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        conn.close()
+    except Exception:
+        pass
+
+
+def _copy_sqlite_clean(src_db: str, dst_db: str) -> None:
+    """Checkpoint src_db and atomically copy via SQLite backup API."""
+    if not os.path.isfile(src_db):
+        return
+    _wal_checkpoint(src_db)
+    os.makedirs(os.path.dirname(os.path.abspath(dst_db)), exist_ok=True)
+    tmp_path = f"{dst_db}.tmp.{os.getpid()}"
+    try:
+        src_conn = sqlite3.connect(src_db, timeout=15.0)
+        dst_conn = sqlite3.connect(tmp_path, timeout=15.0)
+        src_conn.backup(dst_conn)
+        dst_conn.close()
+        src_conn.close()
+        os.replace(tmp_path, dst_db)
+        for ext in ("-wal", "-shm"):
+            wal_f = dst_db + ext
+            if os.path.exists(wal_f):
+                try:
+                    os.unlink(wal_f)
+                except OSError:
+                    pass
+    except Exception as e:
+        sys.stderr.write(f"[WARN] Failed to copy sqlite {src_db} to {dst_db}: {e}\n")
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
 def _merge_threads_table(cur: sqlite3.Cursor) -> bool:
     """Dynamically upsert threads table using intersecting columns across schemas."""
     cur.execute('PRAGMA main.table_info("threads")')
@@ -257,13 +304,13 @@ def _merge_threads_table(cur: sqlite3.Cursor) -> bool:
         return False
 
     non_pk_cols = [c for c in common_cols if c not in pk_cols]
-    cols_sql = ", ".join(f'"{c}"' for c in common_cols)
-    pk_sql = ", ".join(f'"{c}"' for c in pk_cols)
+    cols_sql = ", ".join(_quote_ident(c) for c in common_cols)
+    pk_sql = ", ".join(_quote_ident(c) for c in pk_cols)
 
     if non_pk_cols:
-        set_sql = ", ".join(f'"{c}" = excluded."{c}"' for c in non_pk_cols)
+        set_sql = ", ".join(f"{_quote_ident(c)} = excluded.{_quote_ident(c)}" for c in non_pk_cols)
         where_sql = (
-            "WHERE excluded.\"updated_at\" >= main.\"threads\".\"updated_at\""
+            'WHERE excluded."updated_at" >= main."threads"."updated_at"'
             if "updated_at" in common_cols
             else ""
         )
@@ -291,6 +338,7 @@ def merge_sqlite(src_path: str, dst_path: str):
     except Exception:
         pass
 
+    _wal_checkpoint(src_path)
     try:
         conn = sqlite3.connect(dst_path, timeout=15.0)
         cur = conn.cursor()
@@ -305,7 +353,7 @@ def merge_sqlite(src_path: str, dst_path: str):
             ).fetchall()
         ]
         for table in tables:
-            if table in ("sqlite_sequence", "_sqlx_migrations"):
+            if table in ("sqlite_sequence", "sqlite_stat1", "sqlite_stat4", "_sqlx_migrations"):
                 continue
 
             if table == "threads":
@@ -315,20 +363,21 @@ def merge_sqlite(src_path: str, dst_path: str):
                 except Exception:
                     pass
 
+            qtable = _quote_ident(table)
             try:
-                cur.execute(f'INSERT OR IGNORE INTO main."{table}" SELECT * FROM src."{table}";')
+                cur.execute(f"INSERT OR IGNORE INTO main.{qtable} SELECT * FROM src.{qtable};")
             except Exception:
                 try:
-                    cur.execute(f'PRAGMA main.table_info("{table}")')
+                    cur.execute(f"PRAGMA main.table_info({qtable})")
                     dst_cols = {r[1] for r in cur.fetchall()}
-                    cur.execute(f'PRAGMA src.table_info("{table}")')
+                    cur.execute(f"PRAGMA src.table_info({qtable})")
                     src_cols = [r[1] for r in cur.fetchall()]
                     common_cols = [c for c in src_cols if c in dst_cols]
                     if common_cols:
-                        cols_str = ", ".join(f'"{c}"' for c in common_cols)
+                        cols_str = ", ".join(_quote_ident(c) for c in common_cols)
                         cur.execute(
-                            f'INSERT OR IGNORE INTO main."{table}" ({cols_str}) '
-                            f'SELECT {cols_str} FROM src."{table}";'
+                            f"INSERT OR IGNORE INTO main.{qtable} ({cols_str}) "
+                            f"SELECT {cols_str} FROM src.{qtable};"
                         )
                 except Exception:
                     pass
@@ -475,6 +524,8 @@ def sync_workspace(pool_dir: str, codex_home: str):
                 safe_symlink(p_meta, c_meta)
 
     # 6. SQLite databases (*.sqlite)
+    # Keep per-CODEX_HOME local DB copies synchronized with the pool DB instead of
+    # symlinking *.sqlite across directories (prevents WAL -wal/-shm split-brain).
     all_dbs = set()
     for f in glob.glob(os.path.join(pool_dir, "*.sqlite")):
         all_dbs.add(os.path.basename(f))
@@ -486,45 +537,32 @@ def sync_workspace(pool_dir: str, codex_home: str):
         c_db = os.path.join(codex_home, db_name)
 
         if os.path.islink(c_db):
-            if os.path.realpath(c_db) != os.path.realpath(p_db):
-                safe_symlink(p_db, c_db)
-        elif os.path.isfile(c_db):
+            _wal_checkpoint(c_db)
+            try:
+                os.unlink(c_db)
+                for ext in ("-wal", "-shm"):
+                    wal_f = c_db + ext
+                    if os.path.exists(wal_f):
+                        os.unlink(wal_f)
+            except Exception as e:
+                sys.stderr.write(f"[WARN] Error migrating symlinked db {c_db}: {e}\n")
+            if os.path.isfile(p_db) and not os.path.exists(c_db):
+                _copy_sqlite_clean(p_db, c_db)
+            continue
+
+        if os.path.isfile(c_db):
             is_open = is_file_open_by_process(c_db)
-            if os.path.exists(p_db):
+            if os.path.isfile(p_db):
                 merge_sqlite(c_db, p_db)
                 if not is_open:
-                    try:
-                        os.unlink(c_db)
-                        for ext in ["-wal", "-shm"]:
-                            wal_f = c_db + ext
-                            if os.path.exists(wal_f):
-                                os.unlink(wal_f)
-                    except Exception as e:
-                        sys.stderr.write(f"[WARN] Error removing local db {c_db}: {e}\n")
-                    safe_symlink(p_db, c_db)
-            else:
-                if not is_open:
-                    try:
-                        shutil.move(c_db, p_db)
-                        for ext in ["-wal", "-shm"]:
-                            wal_f = c_db + ext
-                            if os.path.exists(wal_f):
-                                shutil.move(wal_f, p_db + ext)
-                    except Exception as e:
-                        sys.stderr.write(f"[WARN] Error moving db {c_db} to {p_db}: {e}\n")
-                    safe_symlink(p_db, c_db)
+                    _copy_sqlite_clean(p_db, c_db)
                 else:
-                    try:
-                        shutil.copy2(c_db, p_db)
-                        for ext in ["-wal", "-shm"]:
-                            wal_f = c_db + ext
-                            if os.path.exists(wal_f):
-                                shutil.copy2(wal_f, p_db + ext)
-                    except Exception:
-                        pass
+                    merge_sqlite(p_db, c_db)
+            else:
+                _copy_sqlite_clean(c_db, p_db)
         else:
-            if os.path.exists(p_db):
-                safe_symlink(p_db, c_db)
+            if os.path.isfile(p_db):
+                _copy_sqlite_clean(p_db, c_db)
 
 
 if __name__ == "__main__":

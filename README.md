@@ -16,6 +16,14 @@
 
 ---
 
+### 前置依赖 (Prerequisites)
+
+- Bash / Zsh (Linux 或 macOS)
+- **Python 3.11+**（`codex_sync.py` 依赖标准库 `tomllib` 进行 TOML 配置合并）
+- 按需安装对应的底层 CLI（`codex`、`claude`、`agy`、`gemini`、`aider`、`qwen`）
+
+---
+
 ## 🚀 快速开始 (Quick Start)
 
 1. **Clone 项目**:
@@ -62,8 +70,8 @@ Codex 支持 **API Key 网关** 与 **ChatGPT OAuth 账号登录** 的混合模�
 - **ChatGPT OAuth 模式** (如 `codexh`):
   登录 ChatGPT Plus / Pro / Team / Enterprise 账号，无需配置 Base URL 或 API Key：
   ```bash
-  ai codexh login              # 打开浏览器完成 OAuth 授权
-  ai codexh login --device-auth# 终端设备码授权 (适合远程服务器 / SSH 纯终端环境)
+  ai codexh login              # 终端设备码授权（默认，适合本地与 SSH 纯终端环境）
+  ai codexh login --browser    # 打开浏览器完成 OAuth 授权
   ai codexh                    # 启动 ChatGPT OAuth 授权会话
   ```
 - **智能模式感知 (Auto Detection)**:
@@ -87,7 +95,7 @@ Codex 支持 **API Key 网关** 与 **ChatGPT OAuth 账号登录** 的混合模�
 - `ai codex whoami` / `ai codex status` : 查看当前绑定的 ChatGPT 账号邮箱、API 状态、Profile 与数据共享模式
 - `ai codex models` : 查看当前别名已同步的可用模型列表
 - `ai codex sync-models` : 从上游网关重新拉取并更新可用模型目录
-- `ai codex login [--device-auth]` : 发起登录（支持设备码模式）
+- `ai codex login [--browser]` : 发起登录（默认设备码模式，加 `--browser` 切换浏览器授权）
 - `ai codex logout` : 退出当前别名的登录并清除凭据
 - `ai reset codex` : 重置该别名的运行时环境（不影响共享的历史会话）
 - `ai env codex` : 查看详细运行环境与认证状态
@@ -189,4 +197,22 @@ Codex 支持 **API Key 网关** 与 **ChatGPT OAuth 账号登录** 的混合模�
 - `ai doctor [--all|<alias>]` : 检查环境与账号登录状态（`--all` 扫描全部配置别名）
 - `ai update [--all]` : Git pull 自动更新（默认保留本地已修改的 Provider 配置）
 - `ai init [--force-providers]` : 重新初始化配置目录（加 `--force-providers` 强制覆盖内置 Provider）
+- `./deploy-remote.sh [user@host]` : 通过 SSH/rsync 同步仓库并远程执行初始化与自检（支持 `.deploy.env`）
 - **自检测试** : 运行 `python3 tests/test_python_libs.py` 与 `bash tests/test_cli_helper.sh`
+
+---
+
+## ⚙️ 环境变量与安全开关
+
+为提升日常交互效率，`codex` / `claude` / `agy` 默认在非子命令启动时自动附加免确认参数（可通过环境变量关闭）：
+
+| 环境变量 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| `AI_HOME_PROFILE` | `shared-team` | 数据共享模式：`shared-team`（全局共享）、`isolated`（完全隔离）或自定义分组名 |
+| `AI_AUTH_MODE` | `auto` | 强制指定认证模式（`api-key` / `chatgpt` / `oauth` / `google-oauth`） |
+| `CODEX_DISABLE_YOLO` | `false` | 设为 `true` 时禁用 Codex 默认注入 `--yolo` |
+| `CLAUDE_SKIP_PERMISSIONS` | `true` | 设为 `false` 时禁用 Claude 默认注入 `--dangerously-skip-permissions` |
+| `AGY_SKIP_PERMISSIONS` | `true` | 设为 `false` 时禁用 AGY 默认注入 `--dangerously-skip-permissions` |
+| `CODEX_CATALOG_TTL` | `3600` | Codex 模型目录缓存有效期（秒），过期后在后台静默刷新 |
+| `CODEX_MODELS` | *(未设置)* | 手动指定 Codex `/model` 菜单可见模型列表（逗号分隔） |
+| `AI_DISABLE_SHIMS` | `false` | 设为 `true` 时不在隔离 HOME 中生成 `gh` / `pnpm` shim |

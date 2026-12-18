@@ -373,27 +373,7 @@ setup_cli_home() {
                 fi
             done
 
-            if [ -f "$target_pool_dir/conversation_summaries.db" ]; then
-                if [ -L "$profile_app_dir/conversation_summaries.db" ]; then
-                    local cur_db_link
-                    cur_db_link=$(readlink "$profile_app_dir/conversation_summaries.db" 2>/dev/null || true)
-                    if [ "$cur_db_link" != "$target_pool_dir/conversation_summaries.db" ]; then
-                        rm -f "$profile_app_dir/conversation_summaries.db"*
-                        ln -sf "$target_pool_dir/conversation_summaries.db" "$profile_app_dir/conversation_summaries.db" 2>/dev/null || true
-                    fi
-                elif [ -f "$profile_app_dir/conversation_summaries.db" ]; then
-                    python3 "$lib_dir/auth.py" agy-merge-db "$profile_app_dir/conversation_summaries.db" "$target_pool_dir/conversation_summaries.db" 2>/dev/null || true
-                    rm -f "$profile_app_dir/conversation_summaries.db"* 2>/dev/null
-                    ln -sf "$target_pool_dir/conversation_summaries.db" "$profile_app_dir/conversation_summaries.db" 2>/dev/null || true
-                else
-                    rm -f "$profile_app_dir/conversation_summaries.db"* 2>/dev/null
-                    ln -sf "$target_pool_dir/conversation_summaries.db" "$profile_app_dir/conversation_summaries.db" 2>/dev/null || true
-                fi
-            elif [ -f "$profile_app_dir/conversation_summaries.db" ] && [ ! -L "$profile_app_dir/conversation_summaries.db" ]; then
-                cp "$profile_app_dir/conversation_summaries.db" "$target_pool_dir/conversation_summaries.db" 2>/dev/null || true
-                rm -f "$profile_app_dir/conversation_summaries.db"* 2>/dev/null
-                ln -sf "$target_pool_dir/conversation_summaries.db" "$profile_app_dir/conversation_summaries.db" 2>/dev/null || true
-            fi
+            python3 "$lib_dir/auth.py" agy-sync-db "$target_pool_dir/conversation_summaries.db" "$profile_app_dir/conversation_summaries.db" 2>/dev/null || true
 
             [ -f "$target_pool_dir/history.jsonl" ] || touch "$target_pool_dir/history.jsonl"
             if [ -L "$profile_app_dir/history.jsonl" ]; then
@@ -404,7 +384,7 @@ setup_cli_home() {
                     ln -sf "$target_pool_dir/history.jsonl" "$profile_app_dir/history.jsonl" 2>/dev/null || true
                 fi
             elif [ -f "$profile_app_dir/history.jsonl" ]; then
-                cat "$profile_app_dir/history.jsonl" >> "$target_pool_dir/history.jsonl" 2>/dev/null || true
+                python3 "$lib_dir/auth.py" merge-jsonl "$profile_app_dir/history.jsonl" "$target_pool_dir/history.jsonl" 2>/dev/null || true
                 rm -f "$profile_app_dir/history.jsonl" 2>/dev/null
                 ln -sf "$target_pool_dir/history.jsonl" "$profile_app_dir/history.jsonl" 2>/dev/null || true
             else
@@ -526,7 +506,7 @@ setup_cli_home() {
                     ln -sf "$target_pool_dir/history.jsonl" "$CLAUDE_CONFIG_DIR/history.jsonl" 2>/dev/null || true
                 fi
             elif [ -f "$CLAUDE_CONFIG_DIR/history.jsonl" ]; then
-                cat "$CLAUDE_CONFIG_DIR/history.jsonl" >> "$target_pool_dir/history.jsonl" 2>/dev/null || true
+                python3 "$lib_dir/auth.py" merge-jsonl "$CLAUDE_CONFIG_DIR/history.jsonl" "$target_pool_dir/history.jsonl" 2>/dev/null || true
                 rm -f "$CLAUDE_CONFIG_DIR/history.jsonl" 2>/dev/null
                 ln -sf "$target_pool_dir/history.jsonl" "$CLAUDE_CONFIG_DIR/history.jsonl" 2>/dev/null || true
             else
@@ -744,19 +724,19 @@ install_global_cli_packages() {
 
     if command -v pnpm >/dev/null 2>&1; then
         local real_pnpm=""
-        local shim_dir="$HOME/.local/bin"
         local _dir
         IFS=':' read -ra _path_dirs <<< "$PATH"
         for _dir in "${_path_dirs[@]}"; do
             [ -z "$_dir" ] && continue
-            [ "$_dir" = "$shim_dir" ] && continue
             if [ -x "$_dir/pnpm" ] && [ ! -d "$_dir/pnpm" ]; then
-                real_pnpm="$_dir/pnpm"
-                break
+                if ! grep -q "AI_CLI_HELPER_SHIM" "$_dir/pnpm" 2>/dev/null; then
+                    real_pnpm="$_dir/pnpm"
+                    break
+                fi
             fi
         done
-        for _cand in "$real_home/.local/share/pnpm/pnpm" "$real_home/.local/share/pnpm/bin/pnpm"; do
-            if [ -z "$real_pnpm" ] && [ -x "$_cand" ]; then
+        for _cand in "$real_home/.local/share/pnpm/pnpm" "$real_home/.local/share/pnpm/bin/pnpm" "$real_home/.local/bin/pnpm"; do
+            if [ -z "$real_pnpm" ] && [ -x "$_cand" ] && ! grep -q "AI_CLI_HELPER_SHIM" "$_cand" 2>/dev/null; then
                 real_pnpm="$_cand"
                 break
             fi

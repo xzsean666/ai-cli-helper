@@ -44,9 +44,10 @@ echo "[INFO] Syncing repository files to $REMOTE_HOST:$REMOTE_DIR ..."
 # shellcheck disable=SC2029
 ssh "${SSH_OPTS[@]}" "$REMOTE_HOST" "mkdir -p '$REMOTE_DIR'"
 
-RSYNC_SSH="ssh -p $SSH_PORT"
+RSYNC_SSH="ssh -p $SSH_PORT -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 if [ -n "$SSH_KEY" ]; then
-    RSYNC_SSH="$RSYNC_SSH -i $SSH_KEY"
+    printf -v _escaped_key '%q' "$SSH_KEY"
+    RSYNC_SSH="$RSYNC_SSH -i $_escaped_key"
 fi
 
 rsync -avz -e "$RSYNC_SSH" \

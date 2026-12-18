@@ -147,4 +147,54 @@ assert_not_contains "$out_codex_ver" "--yolo" "codex --version must not inject -
 out_codex_run=$("$AI_CONFIG_DIR/bin/ai" -p codexa codex "hello")
 assert_contains "$out_codex_run" "--yolo" "codex normal run should include --yolo"
 
+echo "=== 11. Test multi-word unquoted prompts vs leading subcommands ==="
+out_codex_prompt=$("$AI_CONFIG_DIR/bin/ai" -p codexa codex please review this)
+assert_contains "$out_codex_prompt" "--yolo" "codex multi-word prompt containing 'review' should still inject --yolo"
+out_codex_sub=$("$AI_CONFIG_DIR/bin/ai" -p codexa codex resume abc)
+assert_not_contains "$out_codex_sub" "--yolo" "codex leading subcommand 'resume' must not inject --yolo"
+
+out_claude_prompt=$("$AI_CONFIG_DIR/bin/ai" claude fix auth config)
+assert_contains "$out_claude_prompt" "--dangerously-skip-permissions" "claude multi-word prompt containing 'auth'/'config' should still inject skip perms"
+out_claude_sub=$("$AI_CONFIG_DIR/bin/ai" claude auth status)
+assert_not_contains "$out_claude_sub" "--dangerously-skip-permissions" "claude leading subcommand 'auth' must not inject skip perms"
+
+out_agy_prompt=$("$AI_CONFIG_DIR/bin/ai" agya please help me check)
+assert_contains "$out_agy_prompt" "--dangerously-skip-permissions" "agy multi-word prompt containing 'help' should still inject skip perms"
+out_agy_sub=$("$AI_CONFIG_DIR/bin/ai" agya help)
+assert_not_contains "$out_agy_sub" "--dangerously-skip-permissions" "agy leading subcommand 'help' must not inject skip perms"
+
+echo "=== 12. Test permission-skip env switches ==="
+out_no_yolo=$(CODEX_DISABLE_YOLO=true "$AI_CONFIG_DIR/bin/ai" -p codexa codex "hi")
+assert_not_contains "$out_no_yolo" "--yolo" "CODEX_DISABLE_YOLO=true should disable --yolo"
+out_no_skip_claude=$(CLAUDE_SKIP_PERMISSIONS=false "$AI_CONFIG_DIR/bin/ai" claude "hi")
+assert_not_contains "$out_no_skip_claude" "--dangerously-skip-permissions" "CLAUDE_SKIP_PERMISSIONS=false should disable skip perms"
+out_no_skip_agy=$(AGY_SKIP_PERMISSIONS=false "$AI_CONFIG_DIR/bin/ai" agya "hi")
+assert_not_contains "$out_no_skip_agy" "--dangerously-skip-permissions" "AGY_SKIP_PERMISSIONS=false should disable skip perms"
+
+echo "=== 13. Test provider add/remove and active reset ==="
+"$AI_CONFIG_DIR/bin/ai" provider add testprov >/dev/null
+[ -f "$AI_CONFIG_DIR/providers/testprov.sh" ]
+[ -f "$AI_CONFIG_DIR/secrets/testprov.sh" ]
+"$AI_CONFIG_DIR/bin/ai" provider use testprov >/dev/null
+"$AI_CONFIG_DIR/bin/ai" provider remove testprov >/dev/null
+[ ! -f "$AI_CONFIG_DIR/providers/testprov.sh" ]
+[ ! -f "$AI_CONFIG_DIR/secrets/testprov.sh" ]
+[ "$("$AI_CONFIG_DIR/bin/ai" provider current)" = "openai" ]
+echo "[PASS] provider add/remove and active reset"
+
+echo "=== 14. Test agy pool isolation vs shared-team & reset ==="
+AI_HOME_PROFILE=work "$AI_CONFIG_DIR/bin/ai" agyb --version >/dev/null
+[ -L "$FAKE_HOME/.local/share/ai/agy/agyb/.gemini/antigravity-cli/brain" ]
+assert_contains "$(readlink "$FAKE_HOME/.local/share/ai/agy/agyb/.gemini/antigravity-cli/brain")" "pools/work/brain" "group profile should link to pools/work"
+AI_HOME_PROFILE=isolated "$AI_CONFIG_DIR/bin/ai" agyb --version >/dev/null
+[ ! -L "$FAKE_HOME/.local/share/ai/agy/agyb/.gemini/antigravity-cli/brain" ]
+[ -d "$FAKE_HOME/.local/share/ai/agy/agyb/.gemini/antigravity-cli/brain" ]
+"$AI_CONFIG_DIR/bin/ai" reset agyb >/dev/null
+[ ! -d "$FAKE_HOME/.local/share/ai/agy/agyb" ]
+[ -d "$FAKE_HOME/.local/share/ai/agy/pools/work/brain" ]
+echo "[PASS] agy pool isolation, group pool, and reset"
+
+echo "=== 15. Test doctor Python check ==="
+assert_contains "$doc_out" "python3" "doctor should report python3 version check"
+
 echo "=== ALL INTEGRATION TESTS PASSED ==="

@@ -103,6 +103,9 @@ EOF
 remove_provider() {
     local provider="$1"
     [ -z "$provider" ] && die "Please specify provider to remove."
+    if [[ ! "$provider" =~ ^[A-Za-z0-9._-]+$ ]]; then
+        die "Invalid provider name '$provider'."
+    fi
 
     local target_provider="$AI_CONFIG_DIR/providers/${provider}.sh"
     local target_secret="$AI_CONFIG_DIR/secrets/${provider}.sh"
@@ -116,5 +119,12 @@ remove_provider() {
     if [ -f "$target_secret" ]; then
         rm -f "$target_secret"
         success "Removed secret file: $target_secret"
+    fi
+
+    if [ "$(get_current_provider)" = "$provider" ] && [ "$provider" != "openai" ]; then
+        if [ -f "$AI_CONFIG_DIR/providers/openai.sh" ]; then
+            printf '%s\n' "openai" > "$CURRENT_PROVIDER_FILE"
+            warn "Active provider '$provider' was removed; reset current provider to 'openai'."
+        fi
     fi
 }

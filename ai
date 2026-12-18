@@ -125,11 +125,11 @@ init_config_dir() {
 
     # Copy core runtime files from repository if running from source repo
     if [ "$SCRIPT_DIR" != "$AI_CONFIG_DIR" ]; then
-        cp -r "$SCRIPT_DIR/cli/"* "$AI_CONFIG_DIR/cli/" 2>/dev/null || true
-        cp -r "$SCRIPT_DIR/lib/"* "$AI_CONFIG_DIR/lib/" 2>/dev/null || true
-        cp -r "$SCRIPT_DIR/templates/"* "$AI_CONFIG_DIR/templates/" 2>/dev/null || true
+        cp -f "$SCRIPT_DIR/cli/"*.sh "$AI_CONFIG_DIR/cli/" 2>/dev/null || true
+        cp -f "$SCRIPT_DIR/lib/"*.sh "$SCRIPT_DIR/lib/"*.py "$AI_CONFIG_DIR/lib/" 2>/dev/null || true
+        cp -rf "$SCRIPT_DIR/templates/"* "$AI_CONFIG_DIR/templates/" 2>/dev/null || true
         if [ -d "$SCRIPT_DIR/completions" ]; then
-            cp -r "$SCRIPT_DIR/completions/"* "$AI_CONFIG_DIR/completions/" 2>/dev/null || true
+            cp -rf "$SCRIPT_DIR/completions/"* "$AI_CONFIG_DIR/completions/" 2>/dev/null || true
         fi
 
         # Preserve user-customized provider configs unless --force-providers is passed

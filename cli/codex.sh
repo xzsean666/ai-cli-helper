@@ -346,32 +346,40 @@ else
     fi
 fi
 
-# Detect whether a known subcommand, info flag, or approval flag is passed
+# Detect whether a leading subcommand, info flag, or approval flag is passed
 is_subcommand=false
+is_info_flag=false
 has_approval_flag=false
+case "${1:-}" in
+    login|logout|doctor|resume|fork|archive|unarchive|delete|apply|exec|e|review|mcp|plugin|cloud|models|sync-models|refresh-models|update|upgrade|features|completion|help)
+        is_subcommand=true
+        ;;
+esac
 for arg in "$@"; do
     case "$arg" in
-        --yolo|--ask-for-approval|--dangerously-bypass-approvals-and-sandbox|-a)
+        --yolo|--ask-for-approval|--ask-for-approval=*|--dangerously-bypass-approvals-and-sandbox|-a)
             has_approval_flag=true
             ;;
-        login|logout|doctor|resume|fork|archive|unarchive|delete|apply|exec|e|review|mcp|plugin|cloud|models|sync-models|refresh-models|update|upgrade|features|completion|help|--help|-h|--version|-V)
-            is_subcommand=true
+        --version|-V|--help|-h)
+            is_info_flag=true
             ;;
     esac
 done
 
 CODEX_ARGS=()
-if [ "$has_approval_flag" = false ] && [ "$is_subcommand" = false ] && [ "${CODEX_DISABLE_YOLO:-false}" != "true" ]; then
+if [ "$has_approval_flag" = false ] && [ "$is_subcommand" = false ] && [ "$is_info_flag" = false ] && [ "${CODEX_DISABLE_YOLO:-false}" != "true" ]; then
     CODEX_ARGS+=(--yolo)
 fi
-if [ "$is_subcommand" = false ]; then
-    CODEX_ARGS+=("${OPTS[@]}")
-else
-    # Subcommands like 'exec', 'resume', 'review' still accept -c/-m, whereas --version/--help should stay clean
-    case "${1:-}" in
-        --version|-V|--help|-h|help|completion) ;;
-        *) CODEX_ARGS+=("${OPTS[@]}") ;;
-    esac
+if [ "$is_info_flag" = false ]; then
+    if [ "$is_subcommand" = false ]; then
+        CODEX_ARGS+=("${OPTS[@]}")
+    else
+        # Subcommands like 'exec', 'resume', 'review' still accept -c/-m, whereas help/completion stay clean
+        case "${1:-}" in
+            help|completion) ;;
+            *) CODEX_ARGS+=("${OPTS[@]}") ;;
+        esac
+    fi
 fi
 CODEX_ARGS+=("$@")
 

@@ -203,11 +203,17 @@ export ORIGINAL_DBUS_SESSION_BUS_ADDRESS="${ORIGINAL_DBUS_SESSION_BUS_ADDRESS:-$
 export DBUS_SESSION_BUS_ADDRESS="disabled"
 export XDG_RUNTIME_DIR="$AUTH_STORE_DIR/run"
 
-# Detect whether permission/browser/model flags or standalone subcommands are provided
+# Detect whether permission/browser/model flags, info flags, or leading subcommands are provided
 has_skip_perms=false
 has_chrome_flag=false
 has_model_flag=false
 is_subcommand=false
+is_info_flag=false
+case "${1:-}" in
+    auth|login|logout|mcp|plugin|doctor|update|upgrade|install|setup-token|config|help)
+        is_subcommand=true
+        ;;
+esac
 for arg in "$@"; do
     case "$arg" in
         --dangerously-skip-permissions)
@@ -216,17 +222,17 @@ for arg in "$@"; do
         --no-chrome|--chrome)
             has_chrome_flag=true
             ;;
-        --model|-m)
+        --model|--model=*|-m)
             has_model_flag=true
             ;;
-        auth|login|logout|mcp|plugin|doctor|update|upgrade|install|setup-token|config|--version|-v|-V|--help|-h|help)
-            is_subcommand=true
+        --version|-v|-V|--help|-h)
+            is_info_flag=true
             ;;
     esac
 done
 
 CLAUDE_ARGS=()
-if [ "$is_subcommand" = false ]; then
+if [ "$is_subcommand" = false ] && [ "$is_info_flag" = false ]; then
     if [ "$has_skip_perms" = false ] && [ "${CLAUDE_SKIP_PERMISSIONS:-true}" = "true" ]; then
         CLAUDE_ARGS+=(--dangerously-skip-permissions)
     fi

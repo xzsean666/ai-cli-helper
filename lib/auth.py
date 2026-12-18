@@ -9,10 +9,12 @@ import argparse
 import base64
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import time
 import urllib.request
+from typing import List, Optional
 
 
 def atomic_write_text(path: str, content: str, mode: int = 0o600) -> None:
@@ -120,7 +122,7 @@ def cmd_codex_dismiss_version(version_path: str) -> int:
     return 0
 
 
-def cmd_claude_email(paths: list[str]) -> int:
+def cmd_claude_email(paths: List[str]) -> int:
     keys = ("account_email", "email", "accountEmail", "emailAddress")
     subkeys = ("account", "profile", "oauth", "user")
     for fpath in paths:
@@ -179,6 +181,45 @@ def cmd_google_email(token_path: str, no_network: bool = False) -> int:
     return 1
 
 
+def _wal_checkpoint(db_path: str) -> None:
+    if not db_path or not os.path.isfile(db_path):
+        return
+    try:
+        conn = sqlite3.connect(db_path, timeout=10.0)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        conn.close()
+    except Exception:
+        pass
+
+
+def _copy_sqlite_clean(src_db: str, dst_db: str) -> None:
+    """Checkpoint src_db and atomically copy it to dst_db, cleaning stale WAL/SHM."""
+    _wal_checkpoint(src_db)
+    parent = os.path.dirname(os.path.abspath(dst_db))
+    os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{dst_db}.tmp.{os.getpid()}"
+    try:
+        src_conn = sqlite3.connect(src_db, timeout=15.0)
+        dst_conn = sqlite3.connect(tmp_path, timeout=15.0)
+        src_conn.backup(dst_conn)
+        dst_conn.close()
+        src_conn.close()
+        os.replace(tmp_path, dst_db)
+        for ext in ("-wal", "-shm"):
+            wal_f = dst_db + ext
+            if os.path.exists(wal_f):
+                try:
+                    os.unlink(wal_f)
+                except OSError:
+                    pass
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+
 def cmd_agy_merge_db(src_db: str, dst_db: str) -> int:
     if not os.path.isfile(src_db) or not os.path.isfile(dst_db):
         return 0
@@ -188,18 +229,82 @@ def cmd_agy_merge_db(src_db: str, dst_db: str) -> int:
     except OSError:
         pass
 
+    _wal_checkpoint(src_db)
     try:
         conn = sqlite3.connect(dst_db, timeout=15.0)
         cur = conn.cursor()
         cur.execute("ATTACH DATABASE ? AS src", (src_db,))
-        cur.execute(
-            "INSERT OR IGNORE INTO main.conversation_summaries "
-            "SELECT * FROM src.conversation_summaries"
-        )
+        try:
+            cur.execute(
+                "INSERT OR IGNORE INTO main.conversation_summaries "
+                "SELECT * FROM src.conversation_summaries"
+            )
+        except Exception:
+            cur.execute('PRAGMA main.table_info("conversation_summaries")')
+            dst_cols = {r[1] for r in cur.fetchall()}
+            cur.execute('PRAGMA src.table_info("conversation_summaries")')
+            src_cols = [r[1] for r in cur.fetchall()]
+            common = [c for c in src_cols if c in dst_cols]
+            if common:
+                cols_sql = ", ".join('"' + c.replace('"', '""') + '"' for c in common)
+                cur.execute(
+                    f"INSERT OR IGNORE INTO main.conversation_summaries ({cols_sql}) "
+                    f"SELECT {cols_sql} FROM src.conversation_summaries"
+                )
         conn.commit()
         conn.close()
     except Exception:
         pass
+    return 0
+
+
+def cmd_agy_sync_db(pool_db: str, local_db: str, push_only: bool = False) -> int:
+    """Keep per-alias local DB synchronized with pool DB without cross-dir WAL symlinks."""
+    if os.path.islink(local_db):
+        _wal_checkpoint(local_db)
+        try:
+            os.unlink(local_db)
+        except OSError:
+            pass
+        for ext in ("-wal", "-shm"):
+            wal_f = local_db + ext
+            if os.path.exists(wal_f):
+                try:
+                    os.unlink(wal_f)
+                except OSError:
+                    pass
+
+    local_exists = os.path.isfile(local_db)
+    pool_exists = os.path.isfile(pool_db)
+
+    if local_exists and pool_exists:
+        cmd_agy_merge_db(local_db, pool_db)
+        if not push_only:
+            cmd_agy_merge_db(pool_db, local_db)
+    elif local_exists and not pool_exists:
+        _copy_sqlite_clean(local_db, pool_db)
+    elif not local_exists and pool_exists and not push_only:
+        _copy_sqlite_clean(pool_db, local_db)
+    return 0
+
+
+def cmd_merge_jsonl(src_file: str, dst_file: str) -> int:
+    """Merge JSONL files line-by-line preserving order and avoiding broken newlines."""
+    seen = set()
+    lines = []
+    for fpath in (dst_file, src_file):
+        if fpath and os.path.isfile(fpath):
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    for raw in f:
+                        line = raw.strip()
+                        if line and line not in seen:
+                            seen.add(line)
+                            lines.append(line)
+            except Exception:
+                pass
+    content = "\n".join(lines) + ("\n" if lines else "")
+    atomic_write_text(dst_file, content, mode=0o600)
     return 0
 
 
@@ -214,7 +319,7 @@ def cmd_catalog_count(catalog_path: str) -> int:
     return 0
 
 
-def cmd_is_stale(target_path: str, ttl_seconds: int, ref_path: str | None = None) -> int:
+def cmd_is_stale(target_path: str, ttl_seconds: int, ref_path: Optional[str] = None) -> int:
     """Exit 0 if target_path does not exist, is older than ttl_seconds, or older than ref_path."""
     if not os.path.isfile(target_path):
         return 0
@@ -236,8 +341,6 @@ def cmd_realpath(path: str) -> int:
 
 def cmd_copy_merge_dir(src_dir: str, dst_dir: str) -> int:
     """Portable non-clobbering recursive directory copy (Linux & macOS)."""
-    import shutil
-
     if not os.path.isdir(src_dir):
         return 0
     os.makedirs(dst_dir, exist_ok=True)
@@ -286,6 +389,15 @@ def main() -> int:
     p.add_argument("src_db")
     p.add_argument("dst_db")
 
+    p = sub.add_parser("agy-sync-db")
+    p.add_argument("pool_db")
+    p.add_argument("local_db")
+    p.add_argument("--push-only", action="store_true")
+
+    p = sub.add_parser("merge-jsonl")
+    p.add_argument("src_file")
+    p.add_argument("dst_file")
+
     p = sub.add_parser("catalog-count")
     p.add_argument("catalog_file")
 
@@ -316,6 +428,10 @@ def main() -> int:
         return cmd_google_email(args.token_file, no_network=args.no_network)
     if args.cmd == "agy-merge-db":
         return cmd_agy_merge_db(args.src_db, args.dst_db)
+    if args.cmd == "agy-sync-db":
+        return cmd_agy_sync_db(args.pool_db, args.local_db, push_only=args.push_only)
+    if args.cmd == "merge-jsonl":
+        return cmd_merge_jsonl(args.src_file, args.dst_file)
     if args.cmd == "catalog-count":
         return cmd_catalog_count(args.catalog_file)
     if args.cmd == "is-stale":

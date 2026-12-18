@@ -73,11 +73,15 @@ _diagnose_provider_auth() {
         local email=""
 
         if [ -s "$token_file" ]; then
-            if [ -s "$email_file" ]; then
+            if [ -s "$email_file" ] && [ ! "$token_file" -nt "$email_file" ]; then
                 email=$(cat "$email_file" 2>/dev/null || true)
             else
                 email=$(python3 "$lib_dir/auth.py" google-email "$token_file" 2>/dev/null || true)
-                [ -n "$email" ] && [ -d "$auth_dir" ] && printf '%s\n' "$email" > "$email_file" 2>/dev/null || true
+                if [ -n "$email" ] && [ -d "$auth_dir" ]; then
+                    printf '%s\n' "$email" > "$email_file" 2>/dev/null || true
+                elif [ -s "$email_file" ]; then
+                    email=$(cat "$email_file" 2>/dev/null || true)
+                fi
             fi
         fi
 
@@ -130,6 +134,19 @@ run_doctor() {
             warn "[!] $AI_CONFIG_DIR/bin is not in PATH (run 'source $AI_CONFIG_DIR/env.sh' or check shell rc)"
             ;;
     esac
+
+    # Check Python 3.11+ runtime (required by codex_sync.py tomllib)
+    if command -v python3 >/dev/null 2>&1; then
+        local py_ver
+        py_ver=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")' 2>/dev/null || echo "unknown")
+        if python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
+            success "[✓] python3 ($py_ver >= 3.11)"
+        else
+            warn "[!] python3 is $py_ver (< 3.11); Codex workspace TOML sync requires Python 3.11+"
+        fi
+    else
+        warn "[!] python3 not found in PATH (required for auth, catalog, and sync helpers)"
+    fi
 
     local current_provider
     current_provider=$(get_current_provider)

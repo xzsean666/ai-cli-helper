@@ -123,6 +123,15 @@ sync_auth_back() {
     if [ -f "$HOME/.gemini/google_accounts.json" ]; then
         cp -f "$HOME/.gemini/google_accounts.json" "$AUTH_STORE_DIR/google_accounts.json" 2>/dev/null || true
     fi
+
+    resolve_data_profile "$TARGET_ALIAS" "${AI_HOME_PROFILE:-shared-team}" "${AI_SHARE_DATA:-}"
+    if [ "$AI_DATA_MODE" != "isolated" ] && [ -f "$APP_DATA_DIR/conversation_summaries.db" ]; then
+        local pool_dir="$ORIG_HOME/.local/share/ai/agy/shared-data"
+        if [ "$AI_DATA_MODE" = "group" ]; then
+            pool_dir="$ORIG_HOME/.local/share/ai/agy/pools/$AI_DATA_POOL"
+        fi
+        python3 "$LIB_DIR/auth.py" agy-sync-db "$pool_dir/conversation_summaries.db" "$APP_DATA_DIR/conversation_summaries.db" --push-only 2>/dev/null || true
+    fi
 }
 trap sync_auth_back EXIT INT TERM HUP
 
@@ -137,22 +146,28 @@ export XDG_RUNTIME_DIR="$AUTH_STORE_DIR/run"
 # Unset any nested Antigravity session environment variables so agy runs cleanly
 unset ANTIGRAVITY_LS_ADDRESS ANTIGRAVITY_AGENT ANTIGRAVITY_CONVERSATION_ID ANTIGRAVITY_TRAJECTORY_ID ANTIGRAVITY_SOURCE_METADATA
 
-# Detect subcommands/info flags and permission flag
+# Detect leading subcommands, info flags, and permission flag
 has_skip_perms=false
 is_subcommand=false
+is_info_flag=false
+case "${1:-}" in
+    help|doctor|update|upgrade|mcp|config)
+        is_subcommand=true
+        ;;
+esac
 for arg in "$@"; do
     case "$arg" in
         --dangerously-skip-permissions)
             has_skip_perms=true
             ;;
-        --version|-v|-V|--help|-h|help|doctor|update|upgrade|mcp|config)
-            is_subcommand=true
+        --version|-v|-V|--help|-h)
+            is_info_flag=true
             ;;
     esac
 done
 
 AGY_ARGS=()
-if [ "$is_subcommand" = false ] && [ "${AGY_SKIP_PERMISSIONS:-true}" = "true" ] && [ "$has_skip_perms" = false ]; then
+if [ "$is_subcommand" = false ] && [ "$is_info_flag" = false ] && [ "${AGY_SKIP_PERMISSIONS:-true}" = "true" ] && [ "$has_skip_perms" = false ]; then
     AGY_ARGS+=(--dangerously-skip-permissions)
 fi
 AGY_ARGS+=("$@")
