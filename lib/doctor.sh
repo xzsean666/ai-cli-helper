@@ -170,17 +170,44 @@ run_doctor() {
     info "Checking CLI tools availability and versions in PATH:"
     local tool ver
     for tool in codex claude gemini aider qwen agy; do
-        if command -v "$tool" >/dev/null 2>&1; then
-            ver=""
-            case "$tool" in
-                codex|claude|gemini|aider|agy|qwen)
-                    ver=$("$tool" --version 2>/dev/null | head -n 1 || true)
-                    ;;
+        local all_paths=()
+        local seen_real=""
+        local cand real_cand
+        while IFS= read -r cand; do
+            [ -n "$cand" ] || continue
+            [ -x "$cand" ] || continue
+            real_cand=$(portable_realpath "$cand")
+            case ":$seen_real:" in
+                *":$real_cand:"*) continue ;;
             esac
+            seen_real="${seen_real}:${real_cand}"
+            all_paths+=("$cand")
+        done < <(type -aP "$tool" 2>/dev/null || true)
+
+        if [ "${#all_paths[@]}" -gt 0 ]; then
+            local primary="${all_paths[0]}"
+            ver=$("$primary" --version 2>/dev/null | head -n 1 || true)
             if [ -n "$ver" ]; then
-                success "  [✓] $tool is installed (${ver}, path: $(command -v "$tool"))"
+                success "  [✓] $tool is installed (${ver}, path: $primary)"
             else
-                success "  [✓] $tool is installed ($(command -v "$tool"))"
+                success "  [✓] $tool is installed ($primary)"
+            fi
+
+            if [ "${#all_paths[@]}" -gt 1 ]; then
+                local extra extra_ver has_mismatch=false
+                warn "  [!] Duplicate '$tool' binaries detected in PATH (${#all_paths[@]} copies):"
+                for extra in "${all_paths[@]}"; do
+                    extra_ver=$("$extra" --version 2>/dev/null | head -n 1 || true)
+                    echo "      - $extra${extra_ver:+ ($extra_ver)}"
+                    if [ -n "$ver" ] && [ -n "$extra_ver" ] && [ "$extra_ver" != "$ver" ]; then
+                        has_mismatch=true
+                    fi
+                done
+                if [ "$has_mismatch" = true ]; then
+                    warn "      Version mismatch! Auto-updates may hit a shadowed copy. Keep one package manager (pnpm or npm) or run 'ai $tool update'."
+                else
+                    warn "      Consider removing duplicate installs to avoid version drift on auto-update."
+                fi
             fi
         else
             warn "  [!] $tool is not installed in PATH"

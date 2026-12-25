@@ -77,10 +77,10 @@ echo "[PASS] ai init preserved customized provider file"
 
 echo "=== 2. Test ai provider use + bare CLI resolution ==="
 "$REPO_ROOT/ai" provider use openrouter >/dev/null
-out_claude=$("$AI_CONFIG_DIR/bin/ai" claude hello)
+out_claude=$(CLAUDE_SKIP_PERMISSIONS=true "$AI_CONFIG_DIR/bin/ai" claude hello)
 assert_contains "$out_claude" "MODEL=anthropic/claude-3.5-sonnet" "claude should use active provider openrouter"
 assert_contains "$out_claude" "--model anthropic/claude-3.5-sonnet" "claude wrapper should inject --model"
-assert_contains "$out_claude" "--dangerously-skip-permissions" "claude chat should inject skip perms"
+assert_contains "$out_claude" "--dangerously-skip-permissions" "claude chat should inject skip perms when explicitly enabled"
 
 echo "=== 3. Test claude --version does not get chat flags ==="
 out_ver=$("$AI_CONFIG_DIR/bin/ai" claude --version)
@@ -153,9 +153,9 @@ assert_contains "$out_codex_prompt" "--yolo" "codex multi-word prompt containing
 out_codex_sub=$("$AI_CONFIG_DIR/bin/ai" -p codexa codex resume abc)
 assert_not_contains "$out_codex_sub" "--yolo" "codex leading subcommand 'resume' must not inject --yolo"
 
-out_claude_prompt=$("$AI_CONFIG_DIR/bin/ai" claude fix auth config)
+out_claude_prompt=$(CLAUDE_SKIP_PERMISSIONS=true "$AI_CONFIG_DIR/bin/ai" claude fix auth config)
 assert_contains "$out_claude_prompt" "--dangerously-skip-permissions" "claude multi-word prompt containing 'auth'/'config' should still inject skip perms"
-out_claude_sub=$("$AI_CONFIG_DIR/bin/ai" claude auth status)
+out_claude_sub=$(CLAUDE_SKIP_PERMISSIONS=true "$AI_CONFIG_DIR/bin/ai" claude auth status)
 assert_not_contains "$out_claude_sub" "--dangerously-skip-permissions" "claude leading subcommand 'auth' must not inject skip perms"
 
 out_agy_prompt=$("$AI_CONFIG_DIR/bin/ai" agya please help me check)
@@ -168,6 +168,12 @@ out_no_yolo=$(CODEX_DISABLE_YOLO=true "$AI_CONFIG_DIR/bin/ai" -p codexa codex "h
 assert_not_contains "$out_no_yolo" "--yolo" "CODEX_DISABLE_YOLO=true should disable --yolo"
 out_no_skip_claude=$(CLAUDE_SKIP_PERMISSIONS=false "$AI_CONFIG_DIR/bin/ai" claude "hi")
 assert_not_contains "$out_no_skip_claude" "--dangerously-skip-permissions" "CLAUDE_SKIP_PERMISSIONS=false should disable skip perms"
+if [ "$(id -u)" -eq 0 ]; then
+    out_root_default=$(env -u CLAUDE_SKIP_PERMISSIONS -u IS_SANDBOX "$AI_CONFIG_DIR/bin/ai" claude "hi")
+    assert_not_contains "$out_root_default" "--dangerously-skip-permissions" "claude default under root without IS_SANDBOX=1 should skip --dangerously-skip-permissions"
+    out_root_sandbox=$(env -u CLAUDE_SKIP_PERMISSIONS IS_SANDBOX=1 "$AI_CONFIG_DIR/bin/ai" claude "hi")
+    assert_contains "$out_root_sandbox" "--dangerously-skip-permissions" "claude under root with IS_SANDBOX=1 should inject --dangerously-skip-permissions"
+fi
 out_no_skip_agy=$(AGY_SKIP_PERMISSIONS=false "$AI_CONFIG_DIR/bin/ai" agya "hi")
 assert_not_contains "$out_no_skip_agy" "--dangerously-skip-permissions" "AGY_SKIP_PERMISSIONS=false should disable skip perms"
 
@@ -196,5 +202,30 @@ echo "[PASS] agy pool isolation, group pool, and reset"
 
 echo "=== 15. Test doctor Python check ==="
 assert_contains "$doc_out" "python3" "doctor should report python3 version check"
+
+echo "=== 16. Test doctor duplicate CLI detection & version mismatch ==="
+FAKE_BIN_DUP="$SANDBOX/fake_bin_dup"
+mkdir -p "$FAKE_BIN_DUP"
+cat << 'EOF' > "$FAKE_BIN_DUP/claude"
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then
+    echo "2.9.9 (Claude Code)"
+    exit 0
+fi
+EOF
+cat << 'EOF' > "$FAKE_BIN/claude"
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then
+    echo "2.1.0 (Claude Code)"
+    exit 0
+fi
+printf 'CALLED:claude|MODEL=%s|KEY=%s|URL=%s|ARGS=%s\n' \
+  "${ANTHROPIC_MODEL:-}" "${ANTHROPIC_API_KEY:-}" "${ANTHROPIC_BASE_URL:-}" "$*"
+EOF
+chmod +x "$FAKE_BIN_DUP/claude" "$FAKE_BIN/claude"
+doc_dup=$(PATH="$FAKE_BIN:$FAKE_BIN_DUP:$PATH" "$AI_CONFIG_DIR/bin/ai" doctor)
+assert_contains "$doc_dup" "Duplicate 'claude' binaries detected" "doctor should detect duplicate claude binaries"
+assert_contains "$doc_dup" "Version mismatch!" "doctor should flag version mismatch"
+echo "[PASS] doctor duplicate CLI detection"
 
 echo "=== ALL INTEGRATION TESTS PASSED ==="

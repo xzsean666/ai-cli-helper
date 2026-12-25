@@ -727,10 +727,47 @@ reset_cli_home() {
     fi
 }
 
+_warn_duplicate_cli_bins() {
+    local pkgs=("$@")
+    local pkg bin_name cand real_cand seen_real count
+    for pkg in "${pkgs[@]}"; do
+        case "$pkg" in
+            @openai/codex|@openai/codex@*) bin_name="codex" ;;
+            @anthropic-ai/claude-code|@anthropic-ai/claude-code@*) bin_name="claude" ;;
+            *) continue ;;
+        esac
+        seen_real=""
+        count=0
+        local found=()
+        while IFS= read -r cand; do
+            [ -n "$cand" ] && [ -x "$cand" ] || continue
+            if declare -F portable_realpath >/dev/null 2>&1; then
+                real_cand=$(portable_realpath "$cand")
+            elif command -v realpath >/dev/null 2>&1; then
+                real_cand=$(realpath "$cand" 2>/dev/null || printf '%s' "$cand")
+            else
+                real_cand="$cand"
+            fi
+            case ":$seen_real:" in
+                *":$real_cand:"*) continue ;;
+            esac
+            seen_real="${seen_real}:${real_cand}"
+            found+=("$cand")
+            count=$((count + 1))
+        done < <(type -aP "$bin_name" 2>/dev/null || true)
+        if [ "$count" -gt 1 ]; then
+            echo "[WARN] Multiple '$bin_name' binaries found in PATH (${found[*]})." >&2
+            echo "       Keep a single package manager (pnpm or npm) to prevent shadowed old versions." >&2
+        fi
+    done
+}
+export -f _warn_duplicate_cli_bins
+
 install_global_cli_packages() {
     local real_home="${AI_ORIGINAL_HOME:-$HOME}"
     local pkgs=("$@")
     [ ${#pkgs[@]} -eq 0 ] && return 0
+    local rc=1
 
     if command -v pnpm >/dev/null 2>&1; then
         local real_pnpm=""
@@ -769,16 +806,21 @@ install_global_cli_packages() {
         fi
 
         HOME="$real_home" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 "$real_pnpm" add -g "${pnpm_opts[@]}" "${pkgs[@]}" </dev/null
-        return $?
+        rc=$?
     elif command -v npm >/dev/null 2>&1; then
         HOME="$real_home" npm install -g "${pkgs[@]}" </dev/null
-        return $?
+        rc=$?
     elif command -v bun >/dev/null 2>&1; then
         HOME="$real_home" bun install -g "${pkgs[@]}" </dev/null
-        return $?
+        rc=$?
+    else
+        echo "[ERROR] Neither pnpm, npm, nor bun was found in PATH." >&2
+        return 1
     fi
 
-    echo "[ERROR] Neither pnpm, npm, nor bun was found in PATH." >&2
-    return 1
+    if [ "$rc" -eq 0 ]; then
+        _warn_duplicate_cli_bins "${pkgs[@]}"
+    fi
+    return "$rc"
 }
 export -f install_global_cli_packages

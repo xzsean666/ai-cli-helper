@@ -316,8 +316,18 @@ for arg in "$@"; do
 done
 
 CLAUDE_ARGS=()
+should_skip_perms=false
+if [ "${CLAUDE_SKIP_PERMISSIONS+set}" = "set" ]; then
+    [ "$CLAUDE_SKIP_PERMISSIONS" = "true" ] && should_skip_perms=true
+else
+    # Claude Code refuses --dangerously-skip-permissions under root unless IS_SANDBOX=1
+    if [ "$(id -u 2>/dev/null || echo 1)" -ne 0 ] || [ "${IS_SANDBOX:-}" = "1" ]; then
+        should_skip_perms=true
+    fi
+fi
+
 if [ "$is_subcommand" = false ] && [ "$is_info_flag" = false ]; then
-    if [ "$has_skip_perms" = false ] && [ "${CLAUDE_SKIP_PERMISSIONS:-true}" = "true" ]; then
+    if [ "$has_skip_perms" = false ] && [ "$should_skip_perms" = true ]; then
         CLAUDE_ARGS+=(--dangerously-skip-permissions)
     fi
     if [ "$has_chrome_flag" = false ]; then
