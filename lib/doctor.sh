@@ -94,7 +94,7 @@ _diagnose_provider_auth() {
         fi
     else
         local has_key=false
-        if [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${GEMINI_API_KEY:-}" ]; then
+        if [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] || [ -n "${GEMINI_API_KEY:-}" ]; then
             has_key=true
         fi
         if [ ! -f "$secret_file" ]; then

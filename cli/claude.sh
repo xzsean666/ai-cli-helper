@@ -53,7 +53,7 @@ detect_claude_auth_mode() {
             ;;
     esac
 
-    if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+    if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
         echo "apikey"
         return 0
     fi
@@ -75,6 +75,21 @@ detect_claude_auth_mode() {
 }
 
 CURRENT_AUTH_MODE=$(detect_claude_auth_mode)
+
+normalize_anthropic_base_url() {
+    local url="${1:-}"
+    [ -z "$url" ] && return 0
+    # Strip trailing slashes and a trailing /v1 (Claude Code appends /v1/messages)
+    url="${url%/}"
+    url="${url%/v1}"
+    printf '%s' "$url"
+}
+
+if [ "$CURRENT_AUTH_MODE" = "apikey" ] && [ -n "${ANTHROPIC_BASE_URL:-}" ]; then
+    ensure_https_base_url ANTHROPIC_BASE_URL "https://api.anthropic.com"
+    ANTHROPIC_BASE_URL="$(normalize_anthropic_base_url "$ANTHROPIC_BASE_URL")"
+    export ANTHROPIC_BASE_URL
+fi
 
 case "${1:-}" in
     whoami|status)
@@ -115,22 +130,89 @@ case "${1:-}" in
             fi
         else
             echo "API Key:           ${ANTHROPIC_API_KEY:+configured (*****)}"
+            [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ] && echo "Auth Token:        configured (*****)"
             echo "Base URL:          ${ANTHROPIC_BASE_URL:-(default / official)}"
             echo "Model:             ${ANTHROPIC_MODEL:-(default)}"
+            [ -n "${ANTHROPIC_DEFAULT_OPUS_MODEL:-}" ] && echo "Default Opus:      $ANTHROPIC_DEFAULT_OPUS_MODEL"
+            [ -n "${ANTHROPIC_DEFAULT_SONNET_MODEL:-}" ] && echo "Default Sonnet:    $ANTHROPIC_DEFAULT_SONNET_MODEL"
+            [ -n "${ANTHROPIC_DEFAULT_HAIKU_MODEL:-}" ] && echo "Default Haiku:     $ANTHROPIC_DEFAULT_HAIKU_MODEL"
         fi
         exit 0
         ;;
+    models)
+        if [ "$CURRENT_AUTH_MODE" = "apikey" ] && [ -n "${ANTHROPIC_BASE_URL:-}" ]; then
+            echo "[INFO] Fetching Anthropic-compatible models for '$TARGET_ALIAS' from ${ANTHROPIC_BASE_URL}/v1/models ..."
+            CLAUDE_QUERY_URL="${ANTHROPIC_BASE_URL%/}/v1/models" \
+            CLAUDE_QUERY_KEY="${ANTHROPIC_API_KEY:-${ANTHROPIC_AUTH_TOKEN:-}}" \
+            CLAUDE_DEFAULT_MODEL="${ANTHROPIC_MODEL:-}" \
+            python3 - << 'PY'
+import json, os, sys, urllib.request
+
+url = os.environ.get("CLAUDE_QUERY_URL", "")
+key = os.environ.get("CLAUDE_QUERY_KEY", "")
+default_model = os.environ.get("CLAUDE_DEFAULT_MODEL", "")
+
+headers = {"Accept": "application/json"}
+if key:
+    headers["Authorization"] = f"Bearer {key}"
+    headers["x-api-key"] = key
+
+req = urllib.request.Request(url, headers=headers)
+try:
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.load(resp)
+except Exception as exc:
+    print(f"[WARN] Failed to fetch models from {url}: {exc}", file=sys.stderr)
+    if default_model:
+        print(f"  * {default_model} (configured default)")
+    raise SystemExit(1)
+
+items = data.get("data", []) if isinstance(data, dict) else []
+matched = []
+for m in items:
+    if not isinstance(m, dict):
+        continue
+    mid = m.get("id", "")
+    eps = m.get("supported_endpoint_types") or []
+    if mid and ("claude" in mid.lower() or "anthropic" in eps):
+        matched.append((mid, eps))
+
+if not matched:
+    print("[INFO] No Claude/Anthropic models reported by gateway.")
+    if default_model:
+        print(f"  * {default_model} (configured default)")
+    raise SystemExit(0)
+
+print(f"[SUCCESS] Available Anthropic-compatible models ({len(matched)}):")
+for mid, eps in sorted(matched, key=lambda x: x[0]):
+    mark = "*" if mid == default_model else " "
+    ep_str = f" [{', '.join(eps)}]" if eps else ""
+    print(f"  {mark} {mid}{ep_str}")
+PY
+            exit $?
+        fi
+        echo "Configured model for '$TARGET_ALIAS': ${ANTHROPIC_MODEL:-(default / subscription)}"
+        exit 0
+        ;;
     logout)
+        if [ "${AI_AUTH_MODE:-}" = "api-key" ] || [ "${AI_AUTH_MODE:-}" = "apikey" ]; then
+            echo "[INFO] Alias '$TARGET_ALIAS' uses api-key mode. Remove ANTHROPIC_API_KEY in ~/.config/ai/secrets/${ACTIVE_PROVIDER}.sh to revoke."
+            exit 0
+        fi
         rm -f "$STORED_CREDS" "$STORED_CONFIG" "$STORED_EMAIL_FILE" "$RUNTIME_CREDS" "$RUNTIME_CONFIG"
         CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" claude auth logout 2>/dev/null || true
         echo "[SUCCESS] Logged out from Claude alias '$TARGET_ALIAS'. Stored credentials removed."
         exit 0
         ;;
     login)
+        if [ "${AI_AUTH_MODE:-}" = "api-key" ] || [ "${AI_AUTH_MODE:-}" = "apikey" ]; then
+            echo "[INFO] Alias '$TARGET_ALIAS' uses api-key mode; OAuth login is not needed."
+            exit 0
+        fi
         shift
         echo "[INFO] Initiating login for Claude alias '$TARGET_ALIAS'..."
         rm -f "$STORED_CREDS" "$STORED_CONFIG" "$STORED_EMAIL_FILE" "$RUNTIME_CREDS"
-        ANTHROPIC_API_KEY="" ANTHROPIC_BASE_URL="" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" claude auth login "$@"
+        ANTHROPIC_API_KEY="" ANTHROPIC_AUTH_TOKEN="" ANTHROPIC_BASE_URL="" CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" claude auth login "$@"
         LOGIN_STATUS=$?
         if [ -s "$RUNTIME_CREDS" ]; then
             cp -f "$RUNTIME_CREDS" "$STORED_CREDS" 2>/dev/null || true
@@ -188,12 +270,14 @@ if [ "$CURRENT_AUTH_MODE" = "oauth" ]; then
     trap sync_claude_auth_back EXIT INT TERM HUP
     start_auth_watcher "$RUNTIME_CREDS" "$STORED_CREDS" "$STORED_EMAIL_FILE" "claude-email" "$RUNTIME_CONFIG"
     unset ANTHROPIC_API_KEY
+    unset ANTHROPIC_AUTH_TOKEN
     unset ANTHROPIC_BASE_URL
 else
     # API key mode: ensure stale OAuth credentials don't conflict with API key auth
     rm -f "$RUNTIME_CREDS" 2>/dev/null || true
     if [ -n "${ANTHROPIC_BASE_URL:-}" ]; then
         ensure_https_base_url ANTHROPIC_BASE_URL "https://api.anthropic.com"
+        ANTHROPIC_BASE_URL="$(normalize_anthropic_base_url "$ANTHROPIC_BASE_URL")"
         export ANTHROPIC_BASE_URL
     fi
 fi

@@ -95,9 +95,10 @@ load_environment() {
     fi
 
     # Unset critical variables before loading
-    unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY
+    unset OPENAI_API_KEY ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN GEMINI_API_KEY
     unset OPENAI_BASE_URL ANTHROPIC_BASE_URL GEMINI_BASE_URL GOOGLE_GEMINI_BASE_URL GEMINI_API_VERSION
     unset OPENAI_MODEL ANTHROPIC_MODEL GEMINI_MODEL
+    unset ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL
     unset OPENAI_REASONING_EFFORT
     unset AI_HOME_PROFILE AI_AUTH_MODE CODEX_MODELS
 
@@ -646,7 +647,7 @@ show_env() {
         fi
         [ -z "$email" ] && [ -s "$email_file" ] && email="$(cat "$email_file" 2>/dev/null)"
 
-        if [ "${AI_AUTH_MODE:-}" = "oauth" ] || [ "${AI_AUTH_MODE:-}" = "claudeai" ] || { [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -s "$creds_file" ]; }; then
+        if [ "${AI_AUTH_MODE:-}" = "oauth" ] || [ "${AI_AUTH_MODE:-}" = "claudeai" ] || { [ -z "${ANTHROPIC_API_KEY:-}" ] && [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ] && [ -s "$creds_file" ]; }; then
             if [ -n "$email" ]; then
                 echo -e "${BOLD}Claude Account:${NC}  $email"
             elif [ -s "$creds_file" ]; then
@@ -667,6 +668,7 @@ show_env() {
     echo "  ANTHROPIC_BASE_URL:      ${ANTHROPIC_BASE_URL:-(not set)}"
     echo "  ANTHROPIC_MODEL:         ${ANTHROPIC_MODEL:-(not set)}"
     echo "  ANTHROPIC_API_KEY:       ${ANTHROPIC_API_KEY:+"*****"}"
+    echo "  ANTHROPIC_AUTH_TOKEN:    ${ANTHROPIC_AUTH_TOKEN:+"*****"}"
     echo "  GEMINI_BASE_URL:         ${GEMINI_BASE_URL:-(not set)}"
     echo "  GOOGLE_GEMINI_BASE_URL:  ${GOOGLE_GEMINI_BASE_URL:-(not set)}"
     echo "  GEMINI_API_VERSION:      ${GEMINI_API_VERSION:-(not set)}"
@@ -679,7 +681,8 @@ export_env() {
     load_environment "$target"
     local var
     for var in OPENAI_BASE_URL OPENAI_MODEL OPENAI_REASONING_EFFORT OPENAI_API_KEY \
-               ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_API_KEY \
+               ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN \
+               ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL \
                GEMINI_BASE_URL GOOGLE_GEMINI_BASE_URL GEMINI_API_VERSION GEMINI_MODEL GEMINI_API_KEY; do
         printf 'export %s=%q\n' "$var" "${!var:-}"
     done
