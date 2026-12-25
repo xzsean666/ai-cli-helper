@@ -288,6 +288,74 @@ def cmd_agy_sync_db(pool_db: str, local_db: str, push_only: bool = False) -> int
     return 0
 
 
+_AGY_SHARED_LIST_KEYS = ("trustedWorkspaces",)
+
+
+def _read_json_dict(path: str) -> dict:
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _merge_str_lists(*lists) -> list[str]:
+    seen = set()
+    merged = []
+    for lst in lists:
+        if not isinstance(lst, list):
+            continue
+        for item in lst:
+            if isinstance(item, str) and item not in seen:
+                seen.add(item)
+                merged.append(item)
+    return merged
+
+
+def cmd_agy_sync_settings(pool_settings: str, local_settings: str, push_only: bool = False) -> int:
+    """Sync shared workspace settings (trustedWorkspaces) while keeping model/provider isolated per alias."""
+    local_exists = os.path.isfile(local_settings)
+    pool_exists = os.path.isfile(pool_settings)
+
+    local_data = _read_json_dict(local_settings)
+    pool_data = _read_json_dict(pool_settings)
+
+    # 1. Push shared list keys from local -> pool (never leak model/modelProvider/etc. to pool)
+    pool_changed = False
+    for key in _AGY_SHARED_LIST_KEYS:
+        if key in local_data or key in pool_data:
+            merged = _merge_str_lists(pool_data.get(key, []), local_data.get(key, []))
+            if pool_data.get(key) != merged or (not pool_exists and merged):
+                pool_data[key] = merged
+                pool_changed = True
+    if pool_changed and pool_data:
+        atomic_write_text(
+            pool_settings,
+            json.dumps(pool_data, ensure_ascii=False, indent=2) + "\n",
+            mode=0o600,
+        )
+
+    # 2. Pull shared list keys from pool -> local (preserve all per-alias keys in local)
+    if not push_only:
+        local_changed = not local_exists
+        for key in _AGY_SHARED_LIST_KEYS:
+            if key in pool_data or key in local_data:
+                merged = _merge_str_lists(local_data.get(key, []), pool_data.get(key, []))
+                if local_data.get(key) != merged:
+                    local_data[key] = merged
+                    local_changed = True
+        if local_changed:
+            atomic_write_text(
+                local_settings,
+                json.dumps(local_data, ensure_ascii=False, indent=2) + "\n",
+                mode=0o600,
+            )
+    return 0
+
+
 def cmd_merge_jsonl(src_file: str, dst_file: str) -> int:
     """Merge JSONL files line-by-line preserving order and avoiding broken newlines."""
     seen = set()
@@ -394,6 +462,11 @@ def main() -> int:
     p.add_argument("local_db")
     p.add_argument("--push-only", action="store_true")
 
+    p = sub.add_parser("agy-sync-settings")
+    p.add_argument("pool_settings")
+    p.add_argument("local_settings")
+    p.add_argument("--push-only", action="store_true")
+
     p = sub.add_parser("merge-jsonl")
     p.add_argument("src_file")
     p.add_argument("dst_file")
@@ -430,6 +503,8 @@ def main() -> int:
         return cmd_agy_merge_db(args.src_db, args.dst_db)
     if args.cmd == "agy-sync-db":
         return cmd_agy_sync_db(args.pool_db, args.local_db, push_only=args.push_only)
+    if args.cmd == "agy-sync-settings":
+        return cmd_agy_sync_settings(args.pool_settings, args.local_settings, push_only=args.push_only)
     if args.cmd == "merge-jsonl":
         return cmd_merge_jsonl(args.src_file, args.dst_file)
     if args.cmd == "catalog-count":

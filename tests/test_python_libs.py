@@ -299,6 +299,68 @@ class TestAuthHelper(unittest.TestCase):
                 lines = [json.loads(line) for line in f]
             self.assertEqual(lines, [{"id": 1}, {"id": 2}])
 
+    def test_agy_sync_settings_isolates_model_and_merges_workspaces(self):
+        with tempfile.TemporaryDirectory() as td:
+            pool_cfg = os.path.join(td, "pool_settings.json")
+            local_a = os.path.join(td, "a_settings.json")
+            local_b = os.path.join(td, "b_settings.json")
+
+            with open(pool_cfg, "w", encoding="utf-8") as f:
+                json.dump({"model": "Pool Default", "trustedWorkspaces": ["/repo/1"]}, f)
+            with open(local_a, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "model": "Model A",
+                        "modelProvider": "gemini",
+                        "trustedWorkspaces": ["/repo/1", "/repo/a"],
+                    },
+                    f,
+                )
+            with open(local_b, "w", encoding="utf-8") as f:
+                json.dump(
+                    {
+                        "model": "Model B",
+                        "trustedWorkspaces": ["/repo/b"],
+                    },
+                    f,
+                )
+
+            auth.cmd_agy_sync_settings(pool_cfg, local_a)
+            auth.cmd_agy_sync_settings(pool_cfg, local_b)
+            auth.cmd_agy_sync_settings(pool_cfg, local_a)
+
+            with open(pool_cfg, "r", encoding="utf-8") as f:
+                p = json.load(f)
+            with open(local_a, "r", encoding="utf-8") as f:
+                a = json.load(f)
+            with open(local_b, "r", encoding="utf-8") as f:
+                b = json.load(f)
+
+            # Pool never receives per-alias model/modelProvider
+            self.assertEqual(p["model"], "Pool Default")
+            self.assertNotIn("modelProvider", p)
+            self.assertEqual(p["trustedWorkspaces"], ["/repo/1", "/repo/a", "/repo/b"])
+
+            # Each alias keeps its own model/provider while receiving merged workspaces
+            self.assertEqual(a["model"], "Model A")
+            self.assertEqual(a["modelProvider"], "gemini")
+            self.assertEqual(sorted(a["trustedWorkspaces"]), ["/repo/1", "/repo/a", "/repo/b"])
+
+            self.assertEqual(b["model"], "Model B")
+            self.assertNotIn("modelProvider", b)
+            self.assertEqual(sorted(b["trustedWorkspaces"]), ["/repo/1", "/repo/a", "/repo/b"])
+
+            # push_only never mutates local_b
+            with open(pool_cfg, "w", encoding="utf-8") as f:
+                json.dump({"trustedWorkspaces": ["/repo/c"]}, f)
+            auth.cmd_agy_sync_settings(pool_cfg, local_b, push_only=True)
+            with open(local_b, "r", encoding="utf-8") as f:
+                b_after = json.load(f)
+            self.assertNotIn("/repo/c", b_after["trustedWorkspaces"])
+            with open(pool_cfg, "r", encoding="utf-8") as f:
+                p_after = json.load(f)
+            self.assertIn("/repo/b", p_after["trustedWorkspaces"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

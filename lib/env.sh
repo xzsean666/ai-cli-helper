@@ -96,7 +96,7 @@ load_environment() {
 
     # Unset critical variables before loading
     unset OPENAI_API_KEY ANTHROPIC_API_KEY GEMINI_API_KEY
-    unset OPENAI_BASE_URL ANTHROPIC_BASE_URL GEMINI_BASE_URL
+    unset OPENAI_BASE_URL ANTHROPIC_BASE_URL GEMINI_BASE_URL GOOGLE_GEMINI_BASE_URL GEMINI_API_VERSION
     unset OPENAI_MODEL ANTHROPIC_MODEL GEMINI_MODEL
     unset OPENAI_REASONING_EFFORT
     unset AI_HOME_PROFILE AI_AUTH_MODE CODEX_MODELS
@@ -392,19 +392,22 @@ setup_cli_home() {
                 ln -sf "$target_pool_dir/history.jsonl" "$profile_app_dir/history.jsonl" 2>/dev/null || true
             fi
 
-            if [ -f "$target_pool_dir/settings.json" ]; then
-                if [ -L "$profile_app_dir/settings.json" ]; then
-                    local cur_set_link
-                    cur_set_link=$(readlink "$profile_app_dir/settings.json" 2>/dev/null || true)
-                    if [ "$cur_set_link" != "$target_pool_dir/settings.json" ]; then
-                        rm -f "$profile_app_dir/settings.json"
-                        ln -sf "$target_pool_dir/settings.json" "$profile_app_dir/settings.json" 2>/dev/null || true
-                    fi
-                else
-                    rm -f "$profile_app_dir/settings.json" 2>/dev/null
-                    ln -sf "$target_pool_dir/settings.json" "$profile_app_dir/settings.json" 2>/dev/null || true
+            # Keep settings.json independent for every agy alias (OAuth and API Key)
+            # so each account retains its own /model, modelProvider, and customModelsConfig,
+            # while merging shared workspace fields (trustedWorkspaces) via agy-sync-settings.
+            if [ -L "$profile_app_dir/settings.json" ]; then
+                local real_set
+                real_set=$(portable_realpath "$profile_app_dir/settings.json")
+                rm -f "$profile_app_dir/settings.json"
+                if [ -f "$real_set" ]; then
+                    cp -f "$real_set" "$profile_app_dir/settings.json" 2>/dev/null || true
+                    chmod 600 "$profile_app_dir/settings.json" 2>/dev/null || true
                 fi
+            elif [ ! -f "$profile_app_dir/settings.json" ] && [ "${AI_AUTH_MODE:-}" != "api-key" ] && [ -f "$target_pool_dir/settings.json" ]; then
+                cp -f "$target_pool_dir/settings.json" "$profile_app_dir/settings.json" 2>/dev/null || true
+                chmod 600 "$profile_app_dir/settings.json" 2>/dev/null || true
             fi
+            python3 "$lib_dir/auth.py" agy-sync-settings "$target_pool_dir/settings.json" "$profile_app_dir/settings.json" 2>/dev/null || true
 
             if [ -f "$target_pool_dir/jetski_state.pbtxt" ] && [ ! -f "$profile_app_dir/jetski_state.pbtxt" ]; then
                 cp "$target_pool_dir/jetski_state.pbtxt" "$profile_app_dir/jetski_state.pbtxt" 2>/dev/null || true
@@ -586,6 +589,8 @@ show_env() {
         else
             echo -e "${BOLD}Google Account:${NC}  (not logged in - run: ai $target login)"
         fi
+    elif [ "$base_cli" = "agy" ] && [ "${AI_AUTH_MODE:-}" = "api-key" ]; then
+        echo -e "${BOLD}AGY Mode:${NC}        API Key"
     elif [ "$base_cli" = "codex" ]; then
         local auth_dir="$orig_home/.local/share/ai/codex/auth/${target}"
         local profile_auth="$orig_home/.local/share/ai/codex/${target}/.codex/auth.json"
@@ -663,6 +668,8 @@ show_env() {
     echo "  ANTHROPIC_MODEL:         ${ANTHROPIC_MODEL:-(not set)}"
     echo "  ANTHROPIC_API_KEY:       ${ANTHROPIC_API_KEY:+"*****"}"
     echo "  GEMINI_BASE_URL:         ${GEMINI_BASE_URL:-(not set)}"
+    echo "  GOOGLE_GEMINI_BASE_URL:  ${GOOGLE_GEMINI_BASE_URL:-(not set)}"
+    echo "  GEMINI_API_VERSION:      ${GEMINI_API_VERSION:-(not set)}"
     echo "  GEMINI_MODEL:            ${GEMINI_MODEL:-(not set)}"
     echo "  GEMINI_API_KEY:          ${GEMINI_API_KEY:+"*****"}"
 }
@@ -673,7 +680,7 @@ export_env() {
     local var
     for var in OPENAI_BASE_URL OPENAI_MODEL OPENAI_REASONING_EFFORT OPENAI_API_KEY \
                ANTHROPIC_BASE_URL ANTHROPIC_MODEL ANTHROPIC_API_KEY \
-               GEMINI_BASE_URL GEMINI_MODEL GEMINI_API_KEY; do
+               GEMINI_BASE_URL GOOGLE_GEMINI_BASE_URL GEMINI_API_VERSION GEMINI_MODEL GEMINI_API_KEY; do
         printf 'export %s=%q\n' "$var" "${!var:-}"
     done
 }
