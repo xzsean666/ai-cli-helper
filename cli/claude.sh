@@ -287,6 +287,14 @@ export ORIGINAL_DBUS_SESSION_BUS_ADDRESS="${ORIGINAL_DBUS_SESSION_BUS_ADDRESS:-$
 export DBUS_SESSION_BUS_ADDRESS="disabled"
 export XDG_RUNTIME_DIR="$AUTH_STORE_DIR/run"
 
+# When claude is installed via pnpm, disable Claude Code's built-in auto-updater
+# so it doesn't silently run `npm install -g` and create a duplicate shadowed copy.
+# Users can still upgrade via `ai claude update` or `ai update --all`.
+_claude_bin="$(command -v claude 2>/dev/null || true)"
+if [[ "$_claude_bin" == *"/pnpm/"* ]] && [ -z "${DISABLE_AUTOUPDATER+set}" ]; then
+    export DISABLE_AUTOUPDATER=1
+fi
+
 # Detect whether permission/browser/model flags, info flags, or leading subcommands are provided
 has_skip_perms=false
 has_chrome_flag=false
